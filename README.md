@@ -82,13 +82,26 @@ taskstack/
 ## 开发
 
 ### 环境要求
-- Node.js >= 18
+- Node.js >= 18 (推荐 v22.x)
 - npm >= 9
 - (可选) Python >= 3.8 (用于高级数据分析)
 
-### 安装依赖
+### 快速开始
+
 ```bash
+# 1. 克隆仓库
+git clone https://gitee.com/guda/taskstack.git
+cd taskstack
+
+# 2. 安装依赖
 npm install
+
+# 3. 启动开发模式 (两个终端)
+# 终端 1: 启动 Vite 开发服务器
+npm run dev:renderer
+
+# 终端 2: 编译并启动 Electron
+npm run build:main && NODE_ENV=development npx electron dist/main/main/index.js
 ```
 
 ### 开发模式
@@ -97,7 +110,7 @@ npm install
 npm run dev
 
 # 或分别启动
-npm run dev:renderer  # 启动 Vite 开发服务器
+npm run dev:renderer  # 启动 Vite 开发服务器 (http://localhost:5173)
 npm run dev:main      # 编译并启动 Electron
 ```
 
@@ -124,6 +137,27 @@ npm run package:mac
 # 打包 Windows
 npm run package:win
 ```
+
+### Python 引擎设置 (可选)
+
+如果需要使用高级数据分析功能，需要设置 Python 环境：
+
+```bash
+# 创建虚拟环境
+cd python
+python3 -m venv venv
+
+# 激活虚拟环境
+# macOS/Linux:
+source venv/bin/activate
+# Windows:
+.\venv\Scripts\activate
+
+# 安装依赖
+pip install -r requirements.txt
+```
+
+在应用中启用 Python 引擎后，AI 可以执行 pandas 数据分析、生成图表等高级操作。
 
 ## AI Actions 系统
 

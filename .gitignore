@@ -35,5 +35,11 @@ __pycache__/
 *.pyc
 *.pyo
 
+# Python virtual environment
+python/venv/
+venv/
+.venv/
+
 # Claude Code local settings
 .claude/settings.local.json
+.claude/
