@@ -5,6 +5,9 @@ node_modules/
 dist/
 release/
 
+# TypeScript compiled files in src
+src/**/*.js
+
 # Environment & secrets
 .env
 .env.local
