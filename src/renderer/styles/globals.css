@@ -1,0 +1,102 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* 基础样式 - 纸质书本风格 */
+body {
+  @apply bg-paper-200 text-ink-800;
+  font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+}
+
+/* 自定义滚动条 - 淡雅风格 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(122, 109, 93, 0.2);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(122, 109, 93, 0.35);
+}
+
+/* macOS 拖拽区域 */
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* 代码块样式 - 牛皮纸风格 */
+.prose pre {
+  @apply bg-paper-400 rounded-lg p-4 overflow-x-auto border border-paper-500;
+}
+
+.prose code {
+  @apply bg-paper-300 px-1.5 py-0.5 rounded text-sm text-ink-700;
+}
+
+/* AI 思考动画 */
+.thinking-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.thinking-dots span {
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+  border-radius: 50%;
+  animation: thinking 1.4s ease-in-out infinite;
+}
+
+.thinking-dots span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.thinking-dots span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes thinking {
+  0%, 80%, 100% {
+    opacity: 0.3;
+    transform: scale(0.8);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* 消息气泡 - 纸质风格 */
+.message-bubble {
+  @apply max-w-[85%] rounded-2xl px-4 py-3 shadow-sm;
+}
+
+.message-user {
+  @apply bg-primary-100 text-ink-800 ml-auto border border-primary-200;
+}
+
+.message-assistant {
+  @apply bg-paper-100 text-ink-800 mr-auto border border-paper-300;
+}
+
+/* 输入框发光效果 - 温暖色调 */
+.input-glow {
+  @apply transition-shadow duration-300;
+}
+
+.input-glow:focus-within {
+  box-shadow: 0 0 0 2px rgba(184, 122, 69, 0.2),
+              0 0 20px rgba(184, 122, 69, 0.08);
+}

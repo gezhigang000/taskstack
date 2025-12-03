@@ -1,0 +1,187 @@
+import { contextBridge, ipcRenderer, IpcRendererEvent } from 'electron'
+
+// AI API
+const aiAPI = {
+  chat: (messages: any[], options?: any) =>
+    ipcRenderer.invoke('ai:chat', messages, options),
+
+  stream: (messages: any[], options?: any) =>
+    ipcRenderer.invoke('ai:stream', messages, options),
+
+  onStreamChunk: (callback: (chunk: string) => void) => {
+    const handler = (_event: IpcRendererEvent, chunk: string) => callback(chunk)
+    ipcRenderer.on('ai:stream-chunk', handler)
+    return () => ipcRenderer.removeListener('ai:stream-chunk', handler)
+  },
+
+  onStreamEnd: (callback: () => void) => {
+    const handler = () => callback()
+    ipcRenderer.on('ai:stream-end', handler)
+    return () => ipcRenderer.removeListener('ai:stream-end', handler)
+  },
+
+  checkOllama: () => ipcRenderer.invoke('ai:check-ollama'),
+  listLocalModels: () => ipcRenderer.invoke('ai:list-local-models'),
+}
+
+// 配置 API
+const configAPI = {
+  get: (key: string) => ipcRenderer.invoke('config:get', key),
+  set: (key: string, value: any) => ipcRenderer.invoke('config:set', key, value),
+}
+
+// 项目 API
+const projectAPI = {
+  create: (name: string, description?: string) =>
+    ipcRenderer.invoke('project:create', name, description),
+  list: () => ipcRenderer.invoke('project:list'),
+  get: (id: string) => ipcRenderer.invoke('project:get', id),
+  delete: (id: string) => ipcRenderer.invoke('project:delete', id),
+  archive: (id: string) => ipcRenderer.invoke('project:archive', id),
+}
+
+// 分类 API
+const categoryAPI = {
+  create: (projectId: string, name: string, color?: string) =>
+    ipcRenderer.invoke('category:create', projectId, name, color),
+  list: (projectId: string) => ipcRenderer.invoke('category:list', projectId),
+  update: (id: string, updates: any) =>
+    ipcRenderer.invoke('category:update', id, updates),
+  delete: (id: string) => ipcRenderer.invoke('category:delete', id),
+}
+
+// 文档 API
+const documentAPI = {
+  create: (projectId: string, name: string, type: string, categoryId?: string) =>
+    ipcRenderer.invoke('document:create', projectId, name, type, categoryId),
+  list: (projectId?: string, categoryId?: string) =>
+    ipcRenderer.invoke('document:list', projectId, categoryId),
+  get: (id: string) => ipcRenderer.invoke('document:get', id),
+  getContent: (id: string) => ipcRenderer.invoke('document:getContent', id),
+  update: (id: string, updates: any) =>
+    ipcRenderer.invoke('document:update', id, updates),
+  move: (documentId: string, targetProjectId: string, targetCategoryId?: string) =>
+    ipcRenderer.invoke('document:move', documentId, targetProjectId, targetCategoryId),
+  delete: (id: string) => ipcRenderer.invoke('document:delete', id),
+}
+
+// 文件 API
+const fileAPI = {
+  select: () => ipcRenderer.invoke('file:select'),
+  parse: (filePath: string) => ipcRenderer.invoke('file:parse', filePath),
+  upload: (filePath: string) => ipcRenderer.invoke('file:upload', filePath),
+}
+
+// 工作空间 API
+const workspaceAPI = {
+  setProject: (projectId: string) =>
+    ipcRenderer.invoke('workspace:setProject', projectId),
+  setDocument: (documentId: string) =>
+    ipcRenderer.invoke('workspace:setDocument', documentId),
+  process: (message: string) =>
+    ipcRenderer.invoke('workspace:process', message),
+  getSpreadsheet: () => ipcRenderer.invoke('workspace:getSpreadsheet'),
+  getSpreadsheetPreview: () =>
+    ipcRenderer.invoke('workspace:getSpreadsheetPreview'),
+  clearHistory: () => ipcRenderer.invoke('workspace:clearHistory'),
+  updateCell: (rowIndex: number, columnKey: string, value: any) =>
+    ipcRenderer.invoke('workspace:updateCell', rowIndex, columnKey, value),
+  addRow: (rowData?: Record<string, any>) =>
+    ipcRenderer.invoke('workspace:addRow', rowData),
+  deleteRow: (rowIndex: number) =>
+    ipcRenderer.invoke('workspace:deleteRow', rowIndex),
+  addColumn: (columnName: string) =>
+    ipcRenderer.invoke('workspace:addColumn', columnName),
+  sortSpreadsheet: (columnKey: string, ascending: boolean) =>
+    ipcRenderer.invoke('workspace:sortSpreadsheet', columnKey, ascending),
+  // 公式和格式相关
+  getFormattedSpreadsheet: () =>
+    ipcRenderer.invoke('workspace:getFormattedSpreadsheet'),
+  setColumnFormat: (columnKey: string, format: any) =>
+    ipcRenderer.invoke('workspace:setColumnFormat', columnKey, format),
+  getAvailableFunctions: () =>
+    ipcRenderer.invoke('workspace:getAvailableFunctions'),
+  getAvailableFormats: () =>
+    ipcRenderer.invoke('workspace:getAvailableFormats'),
+  // 对话管理
+  createConversation: (title?: string) =>
+    ipcRenderer.invoke('workspace:createConversation', title),
+  loadConversation: (conversationId: string) =>
+    ipcRenderer.invoke('workspace:loadConversation', conversationId),
+  getCurrentConversationId: () =>
+    ipcRenderer.invoke('workspace:getCurrentConversationId'),
+  getConversationHistory: () =>
+    ipcRenderer.invoke('workspace:getConversationHistory'),
+  deleteConversation: (conversationId: string) =>
+    ipcRenderer.invoke('workspace:deleteConversation', conversationId),
+}
+
+// 电子表格 API
+const spreadsheetAPI = {
+  load: (filePath: string) => ipcRenderer.invoke('spreadsheet:load', filePath),
+  save: (spreadsheet: any, filePath: string) =>
+    ipcRenderer.invoke('spreadsheet:save', spreadsheet, filePath),
+  export: (spreadsheet: any) =>
+    ipcRenderer.invoke('spreadsheet:export', spreadsheet),
+}
+
+// Python 引擎 API
+const pythonAPI = {
+  enable: () => ipcRenderer.invoke('python:enable'),
+  disable: () => ipcRenderer.invoke('python:disable'),
+  status: () => ipcRenderer.invoke('python:status'),
+  ping: () => ipcRenderer.invoke('python:ping'),
+  capabilities: () => ipcRenderer.invoke('python:capabilities'),
+}
+
+// 平台信息
+const platformAPI = {
+  isMac: process.platform === 'darwin',
+  isWindows: process.platform === 'win32',
+  isLinux: process.platform === 'linux',
+}
+
+// 数据管理 API
+const dataAPI = {
+  getDataDir: () => ipcRenderer.invoke('data:getDataDir'),
+  listUploadedFiles: () => ipcRenderer.invoke('data:listUploadedFiles'),
+  deleteUploadedFile: (filePath: string) =>
+    ipcRenderer.invoke('data:deleteUploadedFile', filePath),
+  getStats: () => ipcRenderer.invoke('data:getStats'),
+  export: () => ipcRenderer.invoke('data:export'),
+  openInFinder: () => ipcRenderer.invoke('data:openInFinder'),
+}
+
+// 暴露到渲染进程
+contextBridge.exposeInMainWorld('taskstack', {
+  ai: aiAPI,
+  config: configAPI,
+  project: projectAPI,
+  category: categoryAPI,
+  document: documentAPI,
+  file: fileAPI,
+  workspace: workspaceAPI,
+  spreadsheet: spreadsheetAPI,
+  python: pythonAPI,
+  platform: platformAPI,
+  data: dataAPI,
+})
+
+// TypeScript 类型声明
+declare global {
+  interface Window {
+    taskstack: {
+      ai: typeof aiAPI
+      config: typeof configAPI
+      project: typeof projectAPI
+      category: typeof categoryAPI
+      document: typeof documentAPI
+      file: typeof fileAPI
+      workspace: typeof workspaceAPI
+      spreadsheet: typeof spreadsheetAPI
+      python: typeof pythonAPI
+      platform: typeof platformAPI
+      data: typeof dataAPI
+    }
+  }
+}

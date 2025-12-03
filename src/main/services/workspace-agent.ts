@@ -1,0 +1,2114 @@
+import { AIService, Message } from './ai-service'
+import { ProjectService } from './project-service'
+import { SpreadsheetService, Spreadsheet, SpreadsheetColumn, SpreadsheetRow, ColumnFormat, TableGetter } from './spreadsheet-service'
+import { DocumentParser, ParsedDocument } from './document-parser'
+import { PythonBridge, getPythonBridge } from './python-bridge'
+// FormulaEngine 在 spreadsheetService 中使用
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+import fs from 'fs/promises'
+import crypto from 'crypto'
+
+function uuidv4(): string {
+  return crypto.randomUUID()
+}
+
+export interface WorkspaceContext {
+  currentProjectId?: string
+  currentDocumentId?: string
+  currentConversationId?: string  // 当前对话ID
+  currentSpreadsheet?: Spreadsheet
+  currentSpreadsheetName?: string  // Python 引擎中的表格名
+  uploadedFiles: Map<string, ParsedDocument>
+  conversationHistory: Message[]
+  usePython: boolean  // 是否使用 Python 引擎
+}
+
+export interface ConversationData {
+  id: string
+  projectId: string
+  title: string
+  messages: Message[]
+  createdAt: string
+  updatedAt: string
+}
+
+export interface AgentAction {
+  type: string
+  params: Record<string, any>
+  result?: any
+  error?: string
+}
+
+/**
+ * AI 工作空间代理
+ * 负责理解用户意图并执行相应的文档操作
+ */
+export class WorkspaceAgent {
+  private aiService: AIService
+  private projectService: ProjectService
+  private spreadsheetService: SpreadsheetService
+  private documentParser: DocumentParser
+  private pythonBridge: PythonBridge | null = null
+  private context: WorkspaceContext
+
+  constructor(
+    aiService: AIService,
+    projectService: ProjectService
+  ) {
+    this.aiService = aiService
+    this.projectService = projectService
+    this.spreadsheetService = new SpreadsheetService()
+    this.documentParser = new DocumentParser()
+    this.context = {
+      uploadedFiles: new Map(),
+      conversationHistory: [],
+      usePython: false,
+    }
+  }
+
+  /**
+   * 启用 Python 引擎
+   */
+  async enablePython(): Promise<boolean> {
+    try {
+      this.pythonBridge = getPythonBridge()
+      await this.pythonBridge.start()
+      this.context.usePython = true
+      console.log('Python 引擎已启用')
+      return true
+    } catch (error) {
+      console.error('无法启动 Python 引擎:', error)
+      this.pythonBridge = null
+      this.context.usePython = false
+      return false
+    }
+  }
+
+  /**
+   * 禁用 Python 引擎
+   */
+  async disablePython(): Promise<void> {
+    if (this.pythonBridge) {
+      await this.pythonBridge.stop()
+      this.pythonBridge = null
+    }
+    this.context.usePython = false
+  }
+
+  /**
+   * 检查 Python 引擎状态
+   */
+  isPythonEnabled(): boolean {
+    return this.context.usePython && this.pythonBridge?.isRunning() === true
+  }
+
+  /**
+   * 设置当前项目
+   */
+  setCurrentProject(projectId: string) {
+    this.context.currentProjectId = projectId
+  }
+
+  /**
+   * 设置当前文档
+   */
+  async setCurrentDocument(documentId: string) {
+    this.context.currentDocumentId = documentId
+
+    // 如果是表格，加载内容
+    const doc = await this.projectService.getDocument(documentId)
+    if (doc && doc.type === 'spreadsheet') {
+      try {
+        this.context.currentSpreadsheet = await this.spreadsheetService.loadSpreadsheet(doc.filePath)
+      } catch {
+        // 文件可能不存在，创建空表格
+        this.context.currentSpreadsheet = this.spreadsheetService.createSpreadsheet([], doc.name)
+      }
+    }
+  }
+
+  /**
+   * 处理上传的文件
+   */
+  async handleUpload(filePath: string, originalName: string): Promise<{
+    id: string
+    type: string
+    summary: string
+  }> {
+    const parsed = await this.documentParser.parse(filePath)
+    const id = uuidv4()
+
+    this.context.uploadedFiles.set(id, parsed)
+
+    // 安全地获取内容长度
+    const contentLength = parsed.content?.length ?? 0
+
+    return {
+      id,
+      type: parsed.type,
+      summary: `已上传 ${originalName}\n类型: ${parsed.type}\n${
+        parsed.type === 'excel'
+          ? `工作表: ${parsed.metadata?.sheetNames?.join(', ') || '未知'}`
+          : `内容长度: ${contentLength} 字符`
+      }`,
+    }
+  }
+
+  /**
+   * 处理用户消息并执行操作
+   */
+  async processMessage(userMessage: string): Promise<{
+    response: string
+    actions: AgentAction[]
+    currentDocumentId?: string
+    conversationId?: string
+  }> {
+    // 如果没有当前对话，创建一个新对话
+    if (!this.context.currentConversationId && this.context.currentProjectId) {
+      await this.createConversation()
+    }
+
+    // 构建系统提示
+    const systemPrompt = await this.buildSystemPrompt()
+
+    // 添加用户消息到历史
+    this.context.conversationHistory.push({
+      role: 'user',
+      content: userMessage,
+    })
+
+    // 构建完整的消息列表
+    const messages: Message[] = [
+      { role: 'system', content: systemPrompt },
+      ...this.context.conversationHistory,
+    ]
+
+    // 调用 AI
+    const aiResponse = await this.aiService.chat(messages)
+
+    // 解析 AI 响应中的操作指令
+    const { textResponse, actions } = this.parseAIResponse(aiResponse)
+
+    // 执行操作
+    const executedActions: AgentAction[] = []
+    for (const action of actions) {
+      const result = await this.executeAction(action)
+      executedActions.push(result)
+    }
+
+    // 如果有操作执行，添加结果到响应
+    let finalResponse = textResponse
+    if (executedActions.length > 0) {
+      const actionSummary = executedActions
+        .map(a => a.error ? `❌ ${a.type}: ${a.error}` : `✅ ${a.type}: 成功`)
+        .join('\n')
+      finalResponse += `\n\n**执行结果:**\n${actionSummary}`
+    }
+
+    // 添加助手响应到历史
+    this.context.conversationHistory.push({
+      role: 'assistant',
+      content: finalResponse,
+    })
+
+    // 保存对话
+    await this.saveCurrentConversation()
+
+    return {
+      response: finalResponse,
+      actions: executedActions,
+      currentDocumentId: this.context.currentDocumentId,
+      conversationId: this.context.currentConversationId,
+    }
+  }
+
+  /**
+   * 构建系统提示
+   */
+  private async buildSystemPrompt(): Promise<string> {
+    const pythonEnabled = this.isPythonEnabled()
+
+    let prompt = `你是 TaskStack 的 AI 工作助手，可以帮助用户管理项目和文档。
+
+## 你的能力
+1. 创建和管理电子表格
+2. 解析上传的 PDF、Word、Excel 文件
+3. 根据文档内容生成报告
+4. 通过对话操作表格（添加列、添加数据等）
+${pythonEnabled ? '5. 使用 Python/pandas 进行高级数据分析\n6. 执行自定义数据处理代码' : ''}
+
+## 操作指令格式
+当需要执行操作时，在回复末尾添加操作指令块：
+
+\`\`\`action
+{
+  "type": "操作类型",
+  "params": { 操作参数 }
+}
+\`\`\`
+
+## 可用操作类型
+
+**重要提示**：
+1. 你可以在一次回复中包含多个 action 代码块，它们会按顺序执行
+2. create_spreadsheet 只创建表格结构（列），必须用 add_rows 来添加实际数据
+3. 每个操作都需要单独的 \`\`\`action\`\`\` 代码块
+
+### 表格操作
+- create_spreadsheet: 创建表格结构 { "name": "表名", "columns": [{"key": "col1", "name": "列名"}] }
+  注意：这只创建列结构，不包含数据行！需要配合 add_rows 使用
+- add_column: 添加单列 { "key": "列key", "name": "列名", "type": "text|number|date" }
+- add_columns: 批量添加多列 { "columns": [{"key": "col1", "name": "列名1"}, {"key": "col2", "name": "列名2"}] }
+- add_rows: 添加数据行（必须在创建表格后使用）{ "rows": [{"col1": "值1", "col2": "值2"}] }
+- update_cell: 更新单元格 { "row": 0, "column": "col1", "value": "新值" }
+- set_column_format: 设置列格式 { "column": "col1", "format": { "type": "currency", "decimals": 2, "currencySymbol": "¥" } }
+  可用格式类型: general(通用), text(文本), number(数字), currency(货币), percentage(百分比), date(日期), datetime(日期时间)
+
+### 公式操作（单元格公式以 = 开头）
+公式语法：在单元格中输入以 = 开头的公式
+- 单元格引用: =列名:行号 例如 =price:0 引用price列第0行
+- 范围引用: =SUM(col1:0-10) 引用col1列第0到10行
+- 整列引用: =AVG(col1:*) 计算col1整列的平均值
+- 跨表格引用: =[表格名称]col1:0 引用其他表格的数据（使用表格名称，不是ID）
+
+可用公式函数:
+- SUM(范围): 求和 =SUM(price:*)
+- AVG(范围): 平均值 =AVG(score:0-10)
+- COUNT(范围): 计数（数字） =COUNT(amount:*)
+- MAX/MIN(范围): 最大/最小值 =MAX(price:*)
+- ROUND(值, 小数位): 四舍五入 =ROUND(price:0, 2)
+- IF(条件, 真值, 假值): 条件判断
+- CONCAT(值1, 值2...): 文本连接
+- NOW()/TODAY(): 当前时间/日期
+- UPPER/LOWER/TRIM: 文本处理
+
+示例：在单元格中设置公式
+\`\`\`action
+{"type": "update_cell", "params": {"row": 5, "column": "total", "value": "=SUM(price:0-4)"}}
+\`\`\`
+
+示例：创建带数据的表格需要两步：
+\`\`\`action
+{"type": "create_spreadsheet", "params": {"name": "我的表格", "columns": [{"key": "name", "name": "姓名"}]}}
+\`\`\`
+\`\`\`action
+{"type": "add_rows", "params": {"rows": [{"name": "张三"}, {"name": "李四"}]}}
+\`\`\`
+
+### 文档操作（Markdown/文本格式）
+- create_document: 创建 Markdown 文档（用于报告、说明、分析等文本内容）{ "name": "文档名.md", "content": "Markdown 格式内容" }
+  使用场景：评估报告、分析报告、总结文档、说明文档等
+  注意：content 必须是纯文本或 Markdown，不能是二进制数据
+- generate_report: 生成报告 { "title": "标题", "sources": ["file_id1"], "outline": "大纲" }
+
+**重要**：当用户要求既要"报告"又要"表格"时（如"生成评估报告并创建面试表"）：
+1. 先用 create_document 创建 Markdown 格式的报告文档
+2. 再用 create_spreadsheet + add_rows 创建 Excel 格式的表格
+示例：
+\`\`\`action
+{"type": "create_document", "params": {"name": "张三简历评估报告.md", "content": "# 评估报告\\n\\n## 基本信息\\n..."}}
+\`\`\`
+\`\`\`action
+{"type": "create_spreadsheet", "params": {"name": "面试评估表", "columns": [{"key": "item", "name": "评估项"}, {"key": "score", "name": "得分"}]}}
+\`\`\`
+\`\`\`action
+{"type": "add_rows", "params": {"rows": [{"item": "技术能力", "score": "85"}, {"item": "沟通能力", "score": "90"}]}}
+\`\`\`
+
+### 数据操作
+- import_from_upload: 从上传文件导入 { "fileId": "文件ID", "sheetName": "工作表名" }
+- get_uploaded_file: 获取上传文件的完整内容 { "fileId": "文件ID" }
+- fetch_api_data: 获取API数据 { "url": "API地址", "method": "GET|POST", "headers": {} }
+
+### 跨项目数据访问（用于分析和报告生成）
+你可以访问当前项目和其他项目的文档、表格数据，用于数据分析和报告生成。
+- list_projects: 列出所有可用项目 { }
+- list_project_documents: 列出项目的所有文档 { "projectId": "项目ID" }
+- get_document_content: 获取文档内容（文本、Markdown等） { "documentId": "文档ID" }
+- get_spreadsheet_data: 获取表格完整数据（包括列定义和所有行） { "documentId": "文档ID" }
+
+使用技巧：
+1. 先用 list_projects 查看所有项目
+2. 用 list_project_documents 查看某项目的文档列表
+3. 根据文档类型选择 get_document_content（文本）或 get_spreadsheet_data（表格）
+4. 获取数据后可以进行分析、对比、生成报告等操作
+
+### 跨表格数据操作
+- copy_data_from_spreadsheet: 从项目中的另一个表格复制数据到当前表格
+  { "sourceDocumentId": "源表格文档ID", "columns": ["要复制的列名"], "startRow": 起始行号, "endRow": 结束行号, "mode": "append|replace" }
+  - columns: 可选，不指定则复制所有列
+  - startRow/endRow: 可选，不指定则复制所有行
+  - mode: append(追加到末尾,默认) 或 replace(替换现有数据)
+- import_excel_to_current: 从上传的 Excel 文件导入数据到当前表格
+  { "fileId": "上传文件ID", "sheetName": "工作表名", "columns": ["要导入的列名"], "startRow": 起始行号, "endRow": 结束行号, "mode": "append|replace" }
+  - sheetName: 可选，不指定则使用第一个工作表
+  - columns: 可选，不指定则导入所有列
+  - startRow/endRow: 可选，不指定则导入所有行
+  - mode: append(追加到末尾,默认) 或 replace(替换现有数据)
+- update_cells: 批量更新多个单元格
+  { "updates": [{"row": 行号, "column": "列名", "value": "新值"}, ...] }
+  - 可以一次更新多个不同位置的单元格
+  - row 是从0开始的行索引
+${pythonEnabled ? `
+### Python 高级操作
+- filter_rows: 筛选数据 { "condition": "age > 18 and city == 'Beijing'" }
+- sort_rows: 排序 { "by": "列名或列名数组", "ascending": true }
+- get_stats: 获取统计信息 { "columns": ["col1", "col2"] }
+- create_pivot: 创建数据透视表 { "index": "分组列", "values": "聚合列", "aggfunc": "sum|mean|count" }
+- merge_sheets: 合并表格 { "rightName": "另一个表名", "on": "关联列", "how": "inner|left|right|outer" }
+- execute_pandas: 执行 pandas 代码 { "code": "result = df.groupby('col').sum()" }
+- create_word: 创建 Word 文档 { "name": "文档名", "content": [{"type": "heading", "level": 1, "text": "标题"}] }
+- create_pdf: 创建 PDF 文档 { "name": "文档名", "content": [{"type": "title", "text": "标题"}] }
+` : ''}
+`
+
+    // 添加当前上下文
+    if (this.context.currentProjectId) {
+      prompt += `\n## 当前项目`
+      const project = await this.projectService.getProject(this.context.currentProjectId)
+      if (project) {
+        prompt += `\n- 项目名称: ${project.name}`
+        if (project.description) {
+          prompt += `\n- 项目描述: ${project.description}`
+        }
+      }
+
+      // 获取项目所有文档
+      const docs = await this.projectService.listDocuments(this.context.currentProjectId)
+      const nonConvDocs = docs.filter(d => d.type !== 'conversation')
+      if (nonConvDocs.length > 0) {
+        prompt += `\n\n### 项目文档列表`
+        for (const doc of nonConvDocs) {
+          const typeLabel = doc.type === 'spreadsheet' ? '📊表格' : doc.type === 'report' ? '📄报告' : '📝文档'
+          prompt += `\n- ${typeLabel} "${doc.name}" (ID: ${doc.id})`
+        }
+      }
+    }
+
+    if (this.context.currentSpreadsheet) {
+      const preview = this.spreadsheetService.getPreview(
+        this.context.currentSpreadsheet,
+        5
+      )
+      prompt += `\n\n## 当前表格\n${preview}`
+    }
+
+    if (this.context.uploadedFiles.size > 0) {
+      prompt += `\n\n## 已上传文件\n`
+      prompt += `注意：下面只显示摘要，如需完整内容请使用 get_uploaded_file action\n`
+      for (const [id, doc] of this.context.uploadedFiles) {
+        const summary = this.documentParser.extractSummary(doc, 500)
+        prompt += `- 文件ID: ${id}, 类型: ${doc.type}\n  摘要: ${summary}\n  获取完整内容: get_uploaded_file { "fileId": "${id}" }\n\n`
+      }
+    }
+
+    // 添加所有可用项目列表（用于跨项目访问）
+    const allProjects = await this.projectService.listProjects()
+    if (allProjects.length > 0) {
+      prompt += `\n\n## 所有可用项目`
+      for (const proj of allProjects) {
+        const isCurrent = proj.id === this.context.currentProjectId
+        prompt += `\n- "${proj.name}" (ID: ${proj.id})${isCurrent ? ' [当前项目]' : ''}`
+      }
+      prompt += `\n\n提示：你可以使用 list_project_documents 查看任意项目的文档，然后使用 get_document_content 或 get_spreadsheet_data 获取内容。`
+    }
+
+    prompt += `\n\n请用中文回复，并根据用户请求执行相应操作。`
+
+    return prompt
+  }
+
+  /**
+   * 解析 AI 响应
+   */
+  private parseAIResponse(response: string): {
+    textResponse: string
+    actions: AgentAction[]
+  } {
+    const actions: AgentAction[] = []
+
+    // 提取 action 代码块 - 支持多种格式
+    // 格式1: ```action ... ```
+    // 格式2: ```json ... ``` (如果包含 type 字段)
+    // 格式3: 单独的 JSON 对象 (如果包含 type 和 params)
+    const actionRegex = /```(?:action|json)?\s*([\s\S]*?)```/g
+    let match
+    let textResponse = response
+
+    while ((match = actionRegex.exec(response)) !== null) {
+      try {
+        const content = match[1].trim()
+        const actionData = JSON.parse(content)
+        // 验证是否是有效的 action 格式
+        if (actionData.type && typeof actionData.type === 'string') {
+          actions.push({
+            type: actionData.type,
+            params: actionData.params || {},
+          })
+          textResponse = textResponse.replace(match[0], '')
+          console.log('[WorkspaceAgent] 解析到操作:', actionData.type)
+        }
+      } catch (e) {
+        // 解析失败，忽略这个代码块
+      }
+    }
+
+    // 如果没有找到 action，尝试在文本中查找裸 JSON
+    if (actions.length === 0) {
+      const jsonRegex = /\{[\s\S]*?"type"\s*:\s*"[^"]+"/g
+      let jsonMatch
+      while ((jsonMatch = jsonRegex.exec(response)) !== null) {
+        try {
+          // 尝试找到完整的 JSON 对象
+          let depth = 0
+          let endIndex = jsonMatch.index
+          for (let i = jsonMatch.index; i < response.length; i++) {
+            if (response[i] === '{') depth++
+            if (response[i] === '}') depth--
+            if (depth === 0) {
+              endIndex = i + 1
+              break
+            }
+          }
+          const jsonStr = response.substring(jsonMatch.index, endIndex)
+          const actionData = JSON.parse(jsonStr)
+          if (actionData.type && typeof actionData.type === 'string') {
+            actions.push({
+              type: actionData.type,
+              params: actionData.params || {},
+            })
+            textResponse = textResponse.replace(jsonStr, '')
+            console.log('[WorkspaceAgent] 从裸 JSON 解析到操作:', actionData.type)
+          }
+        } catch (e) {
+          // 解析失败，忽略
+        }
+      }
+    }
+
+    console.log('[WorkspaceAgent] 共解析到', actions.length, '个操作')
+
+    return {
+      textResponse: textResponse.trim(),
+      actions,
+    }
+  }
+
+  /**
+   * 执行操作
+   */
+  private async executeAction(action: AgentAction): Promise<AgentAction> {
+    try {
+      const p = action.params
+      switch (action.type) {
+        case 'create_spreadsheet':
+          action.result = await this.actionCreateSpreadsheet({
+            name: p.name as string,
+            columns: p.columns as SpreadsheetColumn[],
+          })
+          break
+
+        case 'add_column':
+          action.result = await this.actionAddColumn({
+            key: p.key as string,
+            name: p.name as string,
+            type: p.type as string | undefined,
+          })
+          break
+
+        case 'add_columns':
+          action.result = await this.actionAddColumns({
+            columns: p.columns as SpreadsheetColumn[],
+          })
+          break
+
+        case 'add_rows':
+          action.result = await this.actionAddRows({
+            rows: p.rows as SpreadsheetRow[],
+          })
+          break
+
+        case 'update_cell':
+          action.result = await this.actionUpdateCell({
+            row: p.row as number,
+            column: p.column as string,
+            value: p.value,
+          })
+          break
+
+        case 'set_column_format':
+          action.result = await this.actionSetColumnFormat({
+            column: p.column as string,
+            format: p.format as ColumnFormat,
+          })
+          break
+
+        case 'import_from_upload':
+          action.result = await this.actionImportFromUpload({
+            fileId: p.fileId as string,
+            sheetName: p.sheetName as string | undefined,
+          })
+          break
+
+        case 'create_document':
+          action.result = await this.actionCreateDocument({
+            name: p.name as string,
+            content: p.content as string,
+          })
+          break
+
+        case 'generate_report':
+          action.result = await this.actionGenerateReport({
+            title: p.title as string,
+            sources: p.sources as string[],
+            outline: p.outline as string | undefined,
+          })
+          break
+
+        case 'fetch_api_data':
+          action.result = await this.actionFetchApiData({
+            url: p.url as string,
+            method: p.method as string | undefined,
+            headers: p.headers as Record<string, string> | undefined,
+            body: p.body,
+          })
+          break
+
+        case 'get_uploaded_file':
+          action.result = this.actionGetUploadedFile({
+            fileId: p.fileId as string,
+          })
+          break
+
+        // 跨项目数据访问操作
+        case 'list_projects':
+          action.result = await this.actionListProjects()
+          break
+
+        case 'list_project_documents':
+          action.result = await this.actionListProjectDocuments({
+            projectId: p.projectId as string,
+          })
+          break
+
+        case 'get_document_content':
+          action.result = await this.actionGetDocumentContent({
+            documentId: p.documentId as string,
+          })
+          break
+
+        case 'get_spreadsheet_data':
+          action.result = await this.actionGetSpreadsheetData({
+            documentId: p.documentId as string,
+          })
+          break
+
+        // Python 高级操作
+        case 'filter_rows':
+          action.result = await this.actionFilterRows({
+            condition: p.condition as string,
+          })
+          break
+
+        case 'sort_rows':
+          action.result = await this.actionSortRows({
+            by: p.by as string | string[],
+            ascending: p.ascending as boolean | undefined,
+          })
+          break
+
+        case 'get_stats':
+          action.result = await this.actionGetStats({
+            columns: p.columns as string[] | undefined,
+          })
+          break
+
+        case 'create_pivot':
+          action.result = await this.actionCreatePivot({
+            index: p.index as string | string[],
+            columns: p.columns as string | string[] | undefined,
+            values: p.values as string | string[] | undefined,
+            aggfunc: p.aggfunc as string | undefined,
+          })
+          break
+
+        case 'merge_sheets':
+          action.result = await this.actionMergeSheets({
+            rightName: p.rightName as string,
+            on: p.on as string | string[],
+            how: p.how as 'inner' | 'left' | 'right' | 'outer' | undefined,
+          })
+          break
+
+        case 'execute_pandas':
+          action.result = await this.actionExecutePandas({
+            code: p.code as string,
+          })
+          break
+
+        case 'create_word':
+          action.result = await this.actionCreateWord({
+            name: p.name as string,
+            content: p.content as Array<Record<string, unknown>>,
+          })
+          break
+
+        case 'create_pdf':
+          action.result = await this.actionCreatePdf({
+            name: p.name as string,
+            content: p.content as Array<Record<string, unknown>>,
+          })
+          break
+
+        // 跨表格数据操作
+        case 'copy_data_from_spreadsheet':
+          action.result = await this.actionCopyDataFromSpreadsheet({
+            sourceDocumentId: p.sourceDocumentId as string,
+            columns: p.columns as string[] | undefined,
+            startRow: p.startRow as number | undefined,
+            endRow: p.endRow as number | undefined,
+            mode: p.mode as 'append' | 'replace' | undefined,
+          })
+          break
+
+        case 'import_excel_to_current':
+          action.result = await this.actionImportExcelToCurrent({
+            fileId: p.fileId as string,
+            sheetName: p.sheetName as string | undefined,
+            columns: p.columns as string[] | undefined,
+            startRow: p.startRow as number | undefined,
+            endRow: p.endRow as number | undefined,
+            mode: p.mode as 'append' | 'replace' | undefined,
+          })
+          break
+
+        case 'update_cells':
+          action.result = await this.actionUpdateCells({
+            updates: p.updates as Array<{ row: number; column: string; value: any }>,
+          })
+          break
+
+        default:
+          action.error = `未知操作类型: ${action.type}`
+      }
+    } catch (e: any) {
+      action.error = e.message
+    }
+
+    return action
+  }
+
+  // 操作实现
+
+  private async actionCreateSpreadsheet(params: {
+    name: string
+    columns: SpreadsheetColumn[]
+  }) {
+    if (!this.context.currentProjectId) {
+      throw new Error('请先选择一个项目')
+    }
+
+    console.log('[WorkspaceAgent] 创建表格:', params.name, '列数:', params.columns?.length || 0)
+
+    // 创建文档记录
+    const doc = await this.projectService.createDocument(
+      this.context.currentProjectId,
+      params.name,
+      'spreadsheet'
+    )
+
+    console.log('[WorkspaceAgent] 文档记录已创建:', doc.id)
+
+    // 创建表格
+    const spreadsheet = this.spreadsheetService.createSpreadsheet(
+      params.columns || [],
+      params.name
+    )
+
+    // 保存
+    await this.spreadsheetService.saveSpreadsheet(spreadsheet, doc.filePath)
+
+    console.log('[WorkspaceAgent] 表格已保存到:', doc.filePath)
+
+    // 设置为当前表格
+    this.context.currentDocumentId = doc.id
+    this.context.currentSpreadsheet = spreadsheet
+
+    return { documentId: doc.id, columns: (params.columns || []).length }
+  }
+
+  private async actionAddColumn(params: {
+    key: string
+    name: string
+    type?: string
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    const column: SpreadsheetColumn = {
+      key: params.key,
+      name: params.name,
+      type: (params.type as any) || 'text',
+    }
+
+    this.context.currentSpreadsheet = this.spreadsheetService.addColumn(
+      this.context.currentSpreadsheet,
+      column
+    )
+
+    await this.saveCurrentSpreadsheet()
+
+    return { column }
+  }
+
+  private async actionAddColumns(params: { columns: SpreadsheetColumn[] }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    console.log('[WorkspaceAgent] add_columns 操作, 列数:', params.columns?.length || 0)
+
+    const addedColumns: string[] = []
+    for (const col of params.columns || []) {
+      const column: SpreadsheetColumn = {
+        key: col.key || `col_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
+        name: col.name,
+        type: col.type || 'text',
+      }
+
+      this.context.currentSpreadsheet = this.spreadsheetService.addColumn(
+        this.context.currentSpreadsheet,
+        column
+      )
+      addedColumns.push(column.name)
+    }
+
+    await this.saveCurrentSpreadsheet()
+
+    return { addedColumns, count: addedColumns.length }
+  }
+
+  private async actionAddRows(params: { rows: SpreadsheetRow[] }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    console.log('[WorkspaceAgent] add_rows 操作, 行数:', params.rows?.length || 0)
+    console.log('[WorkspaceAgent] 当前表格列:', this.context.currentSpreadsheet.columns.map(c => `${c.key}(${c.name})`).join(', '))
+
+    if (params.rows && params.rows.length > 0) {
+      console.log('[WorkspaceAgent] 第一行数据键:', Object.keys(params.rows[0]).join(', '))
+      console.log('[WorkspaceAgent] 第一行数据:', JSON.stringify(params.rows[0]))
+    }
+
+    // 尝试将 AI 传入的数据映射到正确的列 key
+    // AI 可能使用列名（name）而不是列 key
+    const mappedRows = params.rows.map(row => {
+      const mappedRow: SpreadsheetRow = {}
+
+      for (const [inputKey, value] of Object.entries(row)) {
+        // 首先尝试直接使用 key
+        const directMatch = this.context.currentSpreadsheet!.columns.find(c => c.key === inputKey)
+        if (directMatch) {
+          mappedRow[directMatch.key] = value
+          continue
+        }
+
+        // 然后尝试用列名匹配
+        const nameMatch = this.context.currentSpreadsheet!.columns.find(
+          c => c.name === inputKey || c.name.toLowerCase() === inputKey.toLowerCase()
+        )
+        if (nameMatch) {
+          mappedRow[nameMatch.key] = value
+          continue
+        }
+
+        // 最后尝试模糊匹配（去除空格、下划线等）
+        const normalizedInputKey = inputKey.toLowerCase().replace(/[\s_-]/g, '')
+        const fuzzyMatch = this.context.currentSpreadsheet!.columns.find(c => {
+          const normalizedKey = c.key.toLowerCase().replace(/[\s_-]/g, '')
+          const normalizedName = c.name.toLowerCase().replace(/[\s_-]/g, '')
+          return normalizedKey === normalizedInputKey || normalizedName === normalizedInputKey
+        })
+        if (fuzzyMatch) {
+          mappedRow[fuzzyMatch.key] = value
+        }
+      }
+
+      return mappedRow
+    })
+
+    console.log('[WorkspaceAgent] 映射后第一行:', mappedRows.length > 0 ? JSON.stringify(mappedRows[0]) : 'empty')
+
+    this.context.currentSpreadsheet = this.spreadsheetService.addRows(
+      this.context.currentSpreadsheet,
+      mappedRows
+    )
+
+    await this.saveCurrentSpreadsheet()
+
+    return { addedCount: params.rows.length }
+  }
+
+  private async actionUpdateCell(params: {
+    row: number
+    column: string
+    value: any
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    this.context.currentSpreadsheet = this.spreadsheetService.updateCells(
+      this.context.currentSpreadsheet,
+      [params]
+    )
+
+    await this.saveCurrentSpreadsheet()
+
+    return { updated: true }
+  }
+
+  private async actionSetColumnFormat(params: {
+    column: string
+    format: ColumnFormat
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    // 查找列（支持用列名或列key）
+    const column = this.context.currentSpreadsheet.columns.find(
+      c => c.key === params.column || c.name === params.column
+    )
+
+    if (!column) {
+      throw new Error(`找不到列: ${params.column}`)
+    }
+
+    this.context.currentSpreadsheet = this.spreadsheetService.setColumnFormat(
+      this.context.currentSpreadsheet,
+      column.key,
+      params.format
+    )
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      column: column.name,
+      format: params.format,
+    }
+  }
+
+  private async actionImportFromUpload(params: {
+    fileId: string
+    sheetName?: string
+  }) {
+    if (!this.context.currentProjectId) {
+      throw new Error('请先选择一个项目')
+    }
+
+    const uploaded = this.context.uploadedFiles.get(params.fileId)
+    if (!uploaded) {
+      throw new Error('找不到上传的文件')
+    }
+
+    if (uploaded.type !== 'excel' || !uploaded.sheets) {
+      throw new Error('只能从 Excel 文件导入')
+    }
+
+    const sheet = params.sheetName
+      ? uploaded.sheets.find(s => s.name === params.sheetName)
+      : uploaded.sheets[0]
+
+    if (!sheet) {
+      throw new Error('找不到工作表')
+    }
+
+    // 转换为表格格式
+    const columns: SpreadsheetColumn[] = sheet.headers.map((h, i) => ({
+      key: `col_${i}`,
+      name: h,
+      type: 'text' as const,
+    }))
+
+    const rows: SpreadsheetRow[] = sheet.rows.map(row => {
+      const rowData: SpreadsheetRow = {}
+      columns.forEach((col, i) => {
+        rowData[col.key] = row[i]
+      })
+      return rowData
+    })
+
+    // 如果有当前表格，合并数据
+    if (this.context.currentSpreadsheet && this.context.currentDocumentId) {
+      this.context.currentSpreadsheet = this.spreadsheetService.addRows(
+        this.context.currentSpreadsheet,
+        rows
+      )
+    } else {
+      // 创建新表格文档
+      const doc = await this.projectService.createDocument(
+        this.context.currentProjectId,
+        sheet.name || '导入的表格',
+        'spreadsheet'
+      )
+      this.context.currentDocumentId = doc.id
+      this.context.currentSpreadsheet = {
+        columns,
+        rows,
+        metadata: { name: sheet.name },
+      }
+    }
+
+    await this.saveCurrentSpreadsheet()
+
+    return { importedRows: rows.length, documentId: this.context.currentDocumentId }
+  }
+
+  private async actionCreateDocument(params: {
+    name: string
+    content: string
+  }) {
+    if (!this.context.currentProjectId) {
+      throw new Error('请先选择一个项目')
+    }
+
+    // 检测并拒绝二进制内容（如 xlsx/zip 文件的原始数据）
+    // xlsx 文件以 "PK" 开头（ZIP 格式标识）
+    if (params.content.startsWith('PK') || /^PK[\x00-\x1f]/.test(params.content)) {
+      throw new Error('不能将二进制文件内容保存为文档。请使用 get_uploaded_file 获取文件数据后自行生成报告内容。')
+    }
+
+    // 检测其他常见的二进制文件标识
+    const binaryPatterns = [
+      /^\x00/, // NULL 字符开头
+      /[\x00-\x08\x0b\x0c\x0e-\x1f]/, // 控制字符（排除换行、制表等）
+    ]
+    for (const pattern of binaryPatterns) {
+      if (pattern.test(params.content.substring(0, 100))) {
+        throw new Error('检测到二进制内容，不能保存为文档。请生成纯文本或 Markdown 格式的报告内容。')
+      }
+    }
+
+    const doc = await this.projectService.createDocument(
+      this.context.currentProjectId,
+      params.name,
+      'document'
+    )
+
+    // 保存内容为 Markdown
+    await fs.writeFile(doc.filePath, params.content)
+
+    return { documentId: doc.id }
+  }
+
+  private async actionGenerateReport(params: {
+    title: string
+    sources: string[]
+    outline?: string
+  }) {
+    if (!this.context.currentProjectId) {
+      throw new Error('请先选择一个项目')
+    }
+
+    // 收集源文档内容
+    const sourceContents: string[] = []
+
+    for (const sourceId of params.sources) {
+      const doc = this.context.uploadedFiles.get(sourceId)
+      if (doc) {
+        sourceContents.push(this.documentParser.extractSummary(doc, 2000))
+      }
+    }
+
+    // 使用 AI 生成报告
+    const reportPrompt = `
+请根据以下资料生成一份专业报告：
+
+标题：${params.title}
+${params.outline ? `大纲要求：${params.outline}` : ''}
+
+参考资料：
+${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
+
+请生成结构清晰、内容专业的报告。
+`
+
+    const reportContent = await this.aiService.chat([
+      { role: 'user', content: reportPrompt },
+    ])
+
+    // 保存报告
+    const doc = await this.projectService.createDocument(
+      this.context.currentProjectId!,
+      params.title,
+      'report'
+    )
+
+    await fs.writeFile(doc.filePath, reportContent)
+
+    return { documentId: doc.id, contentLength: reportContent.length }
+  }
+
+  private async actionFetchApiData(params: {
+    url: string
+    method?: string
+    headers?: Record<string, string>
+    body?: any
+  }) {
+    const response = await fetch(params.url, {
+      method: params.method || 'GET',
+      headers: params.headers,
+      body: params.body ? JSON.stringify(params.body) : undefined,
+    })
+
+    if (!response.ok) {
+      throw new Error(`API 请求失败: ${response.status}`)
+    }
+
+    const data = await response.json()
+
+    // 如果是数组数据，尝试添加到表格
+    if (Array.isArray(data) && data.length > 0) {
+      if (this.context.currentSpreadsheet) {
+        // 将 API 数据转换为行
+        const columns = this.context.currentSpreadsheet.columns
+
+        const rows: SpreadsheetRow[] = data.map(item => {
+          const row: SpreadsheetRow = {}
+          for (const col of columns) {
+            // 尝试匹配列名
+            const value = item[col.name] || item[col.key]
+            if (value !== undefined) {
+              row[col.key] = value
+            }
+          }
+          return row
+        })
+
+        this.context.currentSpreadsheet = this.spreadsheetService.addRows(
+          this.context.currentSpreadsheet,
+          rows
+        )
+
+        await this.saveCurrentSpreadsheet()
+
+        return { fetchedRows: rows.length }
+      }
+    }
+
+    return { data }
+  }
+
+  private async saveCurrentSpreadsheet() {
+    if (!this.context.currentSpreadsheet || !this.context.currentDocumentId) {
+      return
+    }
+
+    const doc = await this.projectService.getDocument(this.context.currentDocumentId)
+    if (doc) {
+      await this.spreadsheetService.saveSpreadsheet(
+        this.context.currentSpreadsheet,
+        doc.filePath
+      )
+    }
+  }
+
+  /**
+   * 获取当前表格预览
+   */
+  getCurrentSpreadsheetPreview(): string | null {
+    if (!this.context.currentSpreadsheet) return null
+    return this.spreadsheetService.getPreview(this.context.currentSpreadsheet)
+  }
+
+  /**
+   * 手动更新单元格
+   */
+  async updateCell(rowIndex: number, columnKey: string, value: any): Promise<Spreadsheet | null> {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    // 确保行存在
+    if (rowIndex < 0 || rowIndex >= this.context.currentSpreadsheet.rows.length) {
+      throw new Error('行索引超出范围')
+    }
+
+    // 更新单元格
+    this.context.currentSpreadsheet.rows[rowIndex][columnKey] = value
+
+    // 保存
+    await this.saveCurrentSpreadsheet()
+
+    return this.context.currentSpreadsheet
+  }
+
+  /**
+   * 手动添加新行
+   */
+  async addRow(rowData?: Record<string, any>): Promise<Spreadsheet | null> {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    // 创建空行或使用提供的数据
+    const newRow: SpreadsheetRow = rowData || {}
+
+    // 确保所有列都有值（即使是空的）
+    for (const col of this.context.currentSpreadsheet.columns) {
+      if (!(col.key in newRow)) {
+        newRow[col.key] = ''
+      }
+    }
+
+    this.context.currentSpreadsheet.rows.push(newRow)
+
+    // 保存
+    await this.saveCurrentSpreadsheet()
+
+    return this.context.currentSpreadsheet
+  }
+
+  /**
+   * 手动删除行
+   */
+  async deleteRow(rowIndex: number): Promise<Spreadsheet | null> {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    if (rowIndex < 0 || rowIndex >= this.context.currentSpreadsheet.rows.length) {
+      throw new Error('行索引超出范围')
+    }
+
+    this.context.currentSpreadsheet.rows.splice(rowIndex, 1)
+
+    // 保存
+    await this.saveCurrentSpreadsheet()
+
+    return this.context.currentSpreadsheet
+  }
+
+  /**
+   * 手动添加列
+   */
+  async addColumnManual(columnName: string): Promise<Spreadsheet | null> {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    // 生成唯一的列 key
+    const columnKey = `col_${Date.now()}`
+
+    const newColumn: SpreadsheetColumn = {
+      key: columnKey,
+      name: columnName,
+      type: 'text',
+    }
+
+    this.context.currentSpreadsheet.columns.push(newColumn)
+
+    // 为所有现有行添加该列的空值
+    for (const row of this.context.currentSpreadsheet.rows) {
+      row[columnKey] = ''
+    }
+
+    // 保存
+    await this.saveCurrentSpreadsheet()
+
+    return this.context.currentSpreadsheet
+  }
+
+  /**
+   * 排序表格
+   */
+  async sortSpreadsheet(columnKey: string, ascending: boolean = true): Promise<Spreadsheet | null> {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    const column = this.context.currentSpreadsheet.columns.find(c => c.key === columnKey)
+    if (!column) {
+      throw new Error('列不存在')
+    }
+
+    this.context.currentSpreadsheet.rows.sort((a, b) => {
+      const aVal = a[columnKey]
+      const bVal = b[columnKey]
+
+      // 空值排在最后
+      if (aVal === null || aVal === undefined || aVal === '') return ascending ? 1 : -1
+      if (bVal === null || bVal === undefined || bVal === '') return ascending ? -1 : 1
+      if (aVal === bVal) return 0
+
+      // 数字比较
+      if (typeof aVal === 'number' && typeof bVal === 'number') {
+        return ascending ? aVal - bVal : bVal - aVal
+      }
+
+      // 字符串比较（支持中文和数字混合排序）
+      const strA = String(aVal)
+      const strB = String(bVal)
+      const comparison = strA.localeCompare(strB, 'zh-CN', { numeric: true })
+      return ascending ? comparison : -comparison
+    })
+
+    await this.saveCurrentSpreadsheet()
+    return this.context.currentSpreadsheet
+  }
+
+  /**
+   * 获取当前表格数据
+   */
+  getCurrentSpreadsheet(): Spreadsheet | undefined {
+    return this.context.currentSpreadsheet
+  }
+
+  /**
+   * 获取当前表格的格式化数据（包含公式计算结果）
+   */
+  getFormattedSpreadsheet(): {
+    columns: SpreadsheetColumn[]
+    rows: Array<Record<string, { raw: any; formatted: string; isFormula: boolean; error?: string }>>
+  } | null {
+    if (!this.context.currentSpreadsheet) return null
+
+    // 创建跨表格引用的获取器
+    const tableGetter: TableGetter = (_tableName: string) => {
+      // 目前简化实现：同步方式难以实现跨表格引用
+      // 后续可以通过预加载表格数据来支持
+      return null
+    }
+
+    return this.spreadsheetService.getFormattedSpreadsheet(
+      this.context.currentSpreadsheet,
+      tableGetter
+    )
+  }
+
+  /**
+   * 获取可用的公式函数列表
+   */
+  getAvailableFunctions() {
+    return this.spreadsheetService.getAvailableFunctions()
+  }
+
+  /**
+   * 获取可用的格式类型列表
+   */
+  getAvailableFormats() {
+    return this.spreadsheetService.getAvailableFormats()
+  }
+
+  /**
+   * 设置列格式
+   */
+  async setColumnFormat(columnKey: string, format: ColumnFormat): Promise<Spreadsheet | null> {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    this.context.currentSpreadsheet = this.spreadsheetService.setColumnFormat(
+      this.context.currentSpreadsheet,
+      columnKey,
+      format
+    )
+
+    await this.saveCurrentSpreadsheet()
+    return this.context.currentSpreadsheet
+  }
+
+  /**
+   * 清除对话历史
+   */
+  clearHistory() {
+    this.context.conversationHistory = []
+    this.context.currentConversationId = undefined
+  }
+
+  /**
+   * 创建新对话
+   */
+  async createConversation(title?: string): Promise<string> {
+    if (!this.context.currentProjectId) {
+      throw new Error('请先选择一个项目')
+    }
+
+    // 生成对话标题
+    const convTitle = title || `对话 ${new Date().toLocaleString('zh-CN')}`
+
+    // 创建对话文档
+    const doc = await this.projectService.createDocument(
+      this.context.currentProjectId,
+      convTitle,
+      'conversation'
+    )
+
+    // 初始化对话数据
+    const conversationData: ConversationData = {
+      id: doc.id,
+      projectId: this.context.currentProjectId,
+      title: convTitle,
+      messages: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    }
+
+    await fs.writeFile(doc.filePath, JSON.stringify(conversationData, null, 2))
+
+    this.context.currentConversationId = doc.id
+    this.context.conversationHistory = []
+
+    return doc.id
+  }
+
+  /**
+   * 加载对话
+   */
+  async loadConversation(conversationId: string): Promise<ConversationData | null> {
+    const doc = await this.projectService.getDocument(conversationId)
+    if (!doc || doc.type !== 'conversation') {
+      return null
+    }
+
+    try {
+      const content = await fs.readFile(doc.filePath, 'utf-8')
+      const data = JSON.parse(content) as ConversationData
+
+      this.context.currentConversationId = conversationId
+      this.context.conversationHistory = data.messages
+
+      return data
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * 保存当前对话
+   */
+  async saveCurrentConversation(): Promise<void> {
+    if (!this.context.currentConversationId || !this.context.currentProjectId) {
+      return
+    }
+
+    const doc = await this.projectService.getDocument(this.context.currentConversationId)
+    if (!doc) {
+      return
+    }
+
+    // 更新对话标题（使用第一条用户消息的前20个字符）
+    let title = doc.name
+    const firstUserMsg = this.context.conversationHistory.find(m => m.role === 'user')
+    if (firstUserMsg && doc.name.startsWith('对话 ')) {
+      title = firstUserMsg.content.slice(0, 30) + (firstUserMsg.content.length > 30 ? '...' : '')
+      await this.projectService.updateDocument(doc.id, { name: title })
+    }
+
+    const conversationData: ConversationData = {
+      id: doc.id,
+      projectId: this.context.currentProjectId,
+      title,
+      messages: this.context.conversationHistory,
+      createdAt: doc.createdAt.toString(),
+      updatedAt: new Date().toISOString(),
+    }
+
+    await fs.writeFile(doc.filePath, JSON.stringify(conversationData, null, 2))
+  }
+
+  /**
+   * 获取当前对话ID
+   */
+  getCurrentConversationId(): string | undefined {
+    return this.context.currentConversationId
+  }
+
+  /**
+   * 获取当前对话历史
+   */
+  getConversationHistory(): Message[] {
+    return this.context.conversationHistory
+  }
+
+  /**
+   * 删除对话
+   */
+  async deleteConversation(conversationId: string): Promise<void> {
+    // 删除文档记录和文件
+    await this.projectService.deleteDocument(conversationId)
+
+    // 如果删除的是当前对话，清空上下文
+    if (this.context.currentConversationId === conversationId) {
+      this.context.currentConversationId = undefined
+      this.context.conversationHistory = []
+    }
+  }
+
+  // ============ 跨项目数据访问操作实现 ============
+
+  /**
+   * 列出所有可用项目
+   */
+  private async actionListProjects() {
+    const projects = await this.projectService.listProjects()
+    return {
+      projects: projects.map(p => ({
+        id: p.id,
+        name: p.name,
+        description: p.description,
+        createdAt: p.createdAt,
+      })),
+      count: projects.length,
+    }
+  }
+
+  /**
+   * 列出指定项目的所有文档
+   */
+  private async actionListProjectDocuments(params: { projectId: string }) {
+    const project = await this.projectService.getProject(params.projectId)
+    if (!project) {
+      throw new Error('项目不存在')
+    }
+
+    const docs = await this.projectService.listDocuments(params.projectId)
+    // 过滤掉对话记录
+    const nonConvDocs = docs.filter(d => d.type !== 'conversation')
+
+    return {
+      projectName: project.name,
+      documents: nonConvDocs.map(d => ({
+        id: d.id,
+        name: d.name,
+        type: d.type,
+        createdAt: d.createdAt,
+        updatedAt: d.updatedAt,
+      })),
+      count: nonConvDocs.length,
+    }
+  }
+
+  /**
+   * 获取文档内容（支持文本/Markdown文档）
+   */
+  private async actionGetDocumentContent(params: { documentId: string }) {
+    const doc = await this.projectService.getDocument(params.documentId)
+    if (!doc) {
+      throw new Error('文档不存在')
+    }
+
+    if (doc.type === 'spreadsheet') {
+      throw new Error('表格数据请使用 get_spreadsheet_data 操作')
+    }
+
+    try {
+      const content = await fs.readFile(doc.filePath, 'utf-8')
+
+      // 如果是 JSON 格式（如对话），尝试解析
+      if (doc.filePath.endsWith('.json')) {
+        try {
+          const parsed = JSON.parse(content)
+          return {
+            documentId: doc.id,
+            name: doc.name,
+            type: doc.type,
+            content: parsed,
+            format: 'json',
+          }
+        } catch {
+          // 非 JSON，返回原始内容
+        }
+      }
+
+      return {
+        documentId: doc.id,
+        name: doc.name,
+        type: doc.type,
+        content: content,
+        format: 'text',
+        contentLength: content.length,
+      }
+    } catch (error: any) {
+      throw new Error(`读取文档失败: ${error.message}`)
+    }
+  }
+
+  /**
+   * 获取上传文件的完整内容
+   */
+  private actionGetUploadedFile(params: { fileId: string }) {
+    const uploaded = this.context.uploadedFiles.get(params.fileId)
+    if (!uploaded) {
+      throw new Error('上传文件不存在或已过期')
+    }
+
+    // 根据文件类型返回不同格式的内容
+    if (uploaded.type === 'excel') {
+      return {
+        fileId: params.fileId,
+        type: uploaded.type,
+        sheetNames: uploaded.metadata?.sheetNames || [],
+        sheets: uploaded.sheets || {},
+        summary: '使用 import_from_upload 将表格数据导入到当前表格',
+      }
+    }
+
+    // 文本类内容（PDF、Word、文本等）
+    return {
+      fileId: params.fileId,
+      type: uploaded.type,
+      content: uploaded.content || '',
+      contentLength: uploaded.content?.length || 0,
+    }
+  }
+
+  /**
+   * 获取表格的完整数据
+   */
+  private async actionGetSpreadsheetData(params: { documentId: string }) {
+    const doc = await this.projectService.getDocument(params.documentId)
+    if (!doc) {
+      throw new Error('文档不存在')
+    }
+
+    if (doc.type !== 'spreadsheet') {
+      throw new Error('该文档不是表格类型')
+    }
+
+    try {
+      const spreadsheet = await this.spreadsheetService.loadSpreadsheet(doc.filePath)
+
+      return {
+        documentId: doc.id,
+        name: doc.name,
+        columns: spreadsheet.columns.map(c => ({
+          key: c.key,
+          name: c.name,
+          type: c.type,
+        })),
+        rows: spreadsheet.rows,
+        rowCount: spreadsheet.rows.length,
+        columnCount: spreadsheet.columns.length,
+        preview: this.spreadsheetService.getPreview(spreadsheet, 10),
+      }
+    } catch (error: any) {
+      throw new Error(`读取表格失败: ${error.message}`)
+    }
+  }
+
+  // ============ Python 高级操作实现 ============
+
+  private async actionFilterRows(params: { condition: string }) {
+    if (!this.pythonBridge || !this.context.currentSpreadsheetName) {
+      throw new Error('Python 引擎未启用或没有打开的表格')
+    }
+
+    const result = await this.pythonBridge.filterRows(
+      this.context.currentSpreadsheetName,
+      params.condition
+    ) as { name: string; row_count: number; preview: Record<string, unknown>[] }
+
+    // 更新当前表格名为筛选结果
+    this.context.currentSpreadsheetName = result.name
+
+    return {
+      newName: result.name,
+      rowCount: result.row_count,
+      preview: result.preview,
+    }
+  }
+
+  private async actionSortRows(params: {
+    by: string | string[]
+    ascending?: boolean
+  }) {
+    if (!this.pythonBridge || !this.context.currentSpreadsheetName) {
+      throw new Error('Python 引擎未启用或没有打开的表格')
+    }
+
+    const result = await this.pythonBridge.sortRows(
+      this.context.currentSpreadsheetName,
+      params.by,
+      params.ascending !== false
+    ) as { row_count: number; preview: Record<string, unknown>[] }
+
+    return {
+      rowCount: result.row_count,
+      preview: result.preview,
+    }
+  }
+
+  private async actionGetStats(params: { columns?: string[] }) {
+    if (!this.pythonBridge || !this.context.currentSpreadsheetName) {
+      throw new Error('Python 引擎未启用或没有打开的表格')
+    }
+
+    const result = await this.pythonBridge.getStats(
+      this.context.currentSpreadsheetName,
+      params.columns
+    )
+
+    return result
+  }
+
+  private async actionCreatePivot(params: {
+    index: string | string[]
+    columns?: string | string[]
+    values?: string | string[]
+    aggfunc?: string
+  }) {
+    if (!this.pythonBridge || !this.context.currentSpreadsheetName) {
+      throw new Error('Python 引擎未启用或没有打开的表格')
+    }
+
+    const result = await this.pythonBridge.createPivot(
+      this.context.currentSpreadsheetName,
+      params.index,
+      {
+        columns: params.columns,
+        values: params.values,
+        aggfunc: params.aggfunc,
+      }
+    ) as { name: string; shape: number[]; preview: Record<string, unknown>[] }
+
+    return {
+      pivotName: result.name,
+      shape: result.shape,
+      preview: result.preview,
+    }
+  }
+
+  private async actionMergeSheets(params: {
+    rightName: string
+    on: string | string[]
+    how?: 'inner' | 'left' | 'right' | 'outer'
+  }) {
+    if (!this.pythonBridge || !this.context.currentSpreadsheetName) {
+      throw new Error('Python 引擎未启用或没有打开的表格')
+    }
+
+    const result = await this.pythonBridge.mergeSheets(
+      this.context.currentSpreadsheetName,
+      params.rightName,
+      params.on,
+      params.how || 'inner'
+    ) as { name: string; row_count: number; columns: string[]; preview: Record<string, unknown>[] }
+
+    // 更新当前表格名为合并结果
+    this.context.currentSpreadsheetName = result.name
+
+    return {
+      mergedName: result.name,
+      rowCount: result.row_count,
+      columns: result.columns,
+      preview: result.preview,
+    }
+  }
+
+  private async actionExecutePandas(params: { code: string }) {
+    if (!this.pythonBridge) {
+      throw new Error('Python 引擎未启用')
+    }
+
+    // 准备当前表格数据
+    const dataframes: Record<string, unknown> = {}
+    if (this.context.currentSpreadsheet && this.context.currentSpreadsheetName) {
+      dataframes[this.context.currentSpreadsheetName] = {
+        rows: this.context.currentSpreadsheet.rows,
+      }
+      // 添加简写 df
+      dataframes['df'] = dataframes[this.context.currentSpreadsheetName]
+    }
+
+    const result = await this.pythonBridge.executePandas(params.code, dataframes) as {
+      success: boolean
+      stdout: string
+      stderr: string
+      result: unknown
+      error?: string
+    }
+
+    if (!result.success) {
+      throw new Error(result.error || '代码执行失败')
+    }
+
+    return {
+      output: result.stdout,
+      result: result.result,
+    }
+  }
+
+  private async actionCreateWord(params: {
+    name: string
+    content: Array<Record<string, unknown>>
+  }) {
+    if (!this.pythonBridge || !this.context.currentProjectId) {
+      throw new Error('Python 引擎未启用或请先选择项目')
+    }
+
+    // 创建文档记录
+    const doc = await this.projectService.createDocument(
+      this.context.currentProjectId,
+      params.name,
+      'document'
+    )
+
+    // 使用 Python 创建 Word 文档
+    await this.pythonBridge.createWord(doc.filePath, params.content as any)
+
+    return {
+      documentId: doc.id,
+      filePath: doc.filePath,
+    }
+  }
+
+  private async actionCreatePdf(params: {
+    name: string
+    content: Array<Record<string, unknown>>
+  }) {
+    if (!this.pythonBridge || !this.context.currentProjectId) {
+      throw new Error('Python 引擎未启用或请先选择项目')
+    }
+
+    // 确保文件扩展名为 .pdf
+    const fileName = params.name.endsWith('.pdf') ? params.name : `${params.name}.pdf`
+
+    // 创建文档记录
+    const doc = await this.projectService.createDocument(
+      this.context.currentProjectId,
+      fileName,
+      'report'
+    )
+
+    // 使用 Python 创建 PDF 文档
+    await this.pythonBridge.createPdf(doc.filePath, params.content as any)
+
+    return {
+      documentId: doc.id,
+      filePath: doc.filePath,
+    }
+  }
+
+  /**
+   * 在 Python 引擎中创建表格（当使用 Python 模式时）
+   * @internal 供内部使用，未来扩展时调用
+   */
+  async syncSpreadsheetToPython(): Promise<void> {
+    if (!this.pythonBridge || !this.context.currentSpreadsheet) {
+      return
+    }
+
+    const name = this.context.currentSpreadsheetName || 'current_sheet'
+    const columns = this.context.currentSpreadsheet.columns.map(c => ({
+      name: c.name,
+      key: c.key,
+    }))
+
+    await this.pythonBridge.spreadsheetFromJson(
+      name,
+      columns,
+      this.context.currentSpreadsheet.rows
+    )
+
+    this.context.currentSpreadsheetName = name
+  }
+
+  /**
+   * 从 Python 引擎同步表格数据
+   * @internal 供内部使用，未来扩展时调用
+   */
+  async syncSpreadsheetFromPython(): Promise<void> {
+    if (!this.pythonBridge || !this.context.currentSpreadsheetName) {
+      return
+    }
+
+    const data = await this.pythonBridge.spreadsheetToJson(
+      this.context.currentSpreadsheetName
+    ) as {
+      columns: Array<{ key: string; name: string; dtype: string }>
+      rows: Array<Record<string, unknown>>
+    }
+
+    if (this.context.currentSpreadsheet) {
+      this.context.currentSpreadsheet.columns = data.columns.map(c => ({
+        key: c.key,
+        name: c.name,
+        type: this.dtypeToColumnType(c.dtype),
+      }))
+      this.context.currentSpreadsheet.rows = data.rows as SpreadsheetRow[]
+    }
+  }
+
+  private dtypeToColumnType(dtype: string): 'text' | 'number' | 'date' {
+    if (dtype.includes('int') || dtype.includes('float')) {
+      return 'number'
+    }
+    if (dtype.includes('datetime')) {
+      return 'date'
+    }
+    return 'text'
+  }
+
+  // ============ 跨表格数据操作实现 ============
+
+  /**
+   * 从另一个表格复制数据到当前表格
+   */
+  private async actionCopyDataFromSpreadsheet(params: {
+    sourceDocumentId: string
+    columns?: string[]
+    startRow?: number
+    endRow?: number
+    mode?: 'append' | 'replace'
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('请先打开一个表格')
+    }
+
+    // 获取源表格数据
+    const sourceDoc = await this.projectService.getDocument(params.sourceDocumentId)
+    if (!sourceDoc) {
+      throw new Error('源文档不存在')
+    }
+    if (sourceDoc.type !== 'spreadsheet') {
+      throw new Error('源文档不是表格类型')
+    }
+
+    const sourceSpreadsheet = await this.spreadsheetService.loadSpreadsheet(sourceDoc.filePath)
+
+    // 筛选行
+    let rows = sourceSpreadsheet.rows
+    if (params.startRow !== undefined || params.endRow !== undefined) {
+      const start = params.startRow ?? 0
+      const end = params.endRow ?? rows.length
+      rows = rows.slice(start, end)
+    }
+
+    // 筛选列
+    let columnsToUse = sourceSpreadsheet.columns
+    if (params.columns && params.columns.length > 0) {
+      columnsToUse = sourceSpreadsheet.columns.filter(c =>
+        params.columns!.includes(c.key) || params.columns!.includes(c.name)
+      )
+      // 只保留指定列的数据
+      rows = rows.map(row => {
+        const newRow: SpreadsheetRow = {}
+        columnsToUse.forEach(col => {
+          if (row[col.key] !== undefined) {
+            newRow[col.key] = row[col.key]
+          }
+        })
+        return newRow
+      })
+    }
+
+    const mode = params.mode ?? 'append'
+
+    if (mode === 'replace') {
+      // 替换模式：清空现有数据并添加新数据
+      // 先确保列存在
+      for (const col of columnsToUse) {
+        const existing = this.context.currentSpreadsheet.columns.find(c => c.key === col.key || c.name === col.name)
+        if (!existing) {
+          this.context.currentSpreadsheet.columns.push({
+            key: col.key,
+            name: col.name,
+            type: col.type,
+          })
+        }
+      }
+      this.context.currentSpreadsheet.rows = rows
+    } else {
+      // 追加模式：在现有数据后添加
+      // 先确保列存在
+      for (const col of columnsToUse) {
+        const existing = this.context.currentSpreadsheet.columns.find(c => c.key === col.key || c.name === col.name)
+        if (!existing) {
+          this.context.currentSpreadsheet.columns.push({
+            key: col.key,
+            name: col.name,
+            type: col.type,
+          })
+        }
+      }
+      this.context.currentSpreadsheet.rows.push(...rows)
+    }
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      copiedRowCount: rows.length,
+      copiedColumnCount: columnsToUse.length,
+      totalRows: this.context.currentSpreadsheet.rows.length,
+      mode,
+    }
+  }
+
+  /**
+   * 将上传的 Excel 文件数据导入到当前表格
+   */
+  private async actionImportExcelToCurrent(params: {
+    fileId: string
+    sheetName?: string
+    columns?: string[]
+    startRow?: number
+    endRow?: number
+    mode?: 'append' | 'replace'
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('请先打开一个表格')
+    }
+
+    // 查找上传的文件（Map key 就是 fileId）
+    const uploadedFile = this.context.uploadedFiles.get(params.fileId)
+
+    if (!uploadedFile) {
+      throw new Error(`未找到文件: ${params.fileId}，请先上传文件`)
+    }
+
+    // 检查文件类型
+    if (uploadedFile.type !== 'excel' || !uploadedFile.sheets) {
+      throw new Error('文件不是有效的 Excel 文件或未能正确解析')
+    }
+
+    // 选择工作表
+    let sheet = uploadedFile.sheets[0]
+    if (params.sheetName) {
+      const found = uploadedFile.sheets.find((s: { name: string }) => s.name === params.sheetName)
+      if (found) sheet = found
+    }
+
+    if (!sheet || !sheet.headers || !sheet.rows) {
+      throw new Error('Excel 文件没有有效的数据')
+    }
+
+    // 创建列映射
+    const columnMap: { key: string; name: string; index: number }[] = []
+    sheet.headers.forEach((header: string, index: number) => {
+      if (header) {
+        const key = `col_${index}`
+        columnMap.push({ key, name: String(header), index })
+      }
+    })
+
+    // 筛选列
+    let columnsToUse = columnMap
+    if (params.columns && params.columns.length > 0) {
+      columnsToUse = columnMap.filter(c =>
+        params.columns!.includes(c.key) || params.columns!.includes(c.name)
+      )
+    }
+
+    // 转换行数据
+    let rows = sheet.rows.map((row: any[]) => {
+      const newRow: SpreadsheetRow = {}
+      columnsToUse.forEach(col => {
+        newRow[col.key] = row[col.index] ?? ''
+      })
+      return newRow
+    })
+
+    // 筛选行
+    if (params.startRow !== undefined || params.endRow !== undefined) {
+      const start = params.startRow ?? 0
+      const end = params.endRow ?? rows.length
+      rows = rows.slice(start, end)
+    }
+
+    const mode = params.mode ?? 'append'
+
+    if (mode === 'replace') {
+      // 替换模式
+      for (const col of columnsToUse) {
+        const existing = this.context.currentSpreadsheet.columns.find(c => c.key === col.key || c.name === col.name)
+        if (!existing) {
+          this.context.currentSpreadsheet.columns.push({
+            key: col.key,
+            name: col.name,
+            type: 'text',
+          })
+        }
+      }
+      this.context.currentSpreadsheet.rows = rows
+    } else {
+      // 追加模式
+      for (const col of columnsToUse) {
+        const existing = this.context.currentSpreadsheet.columns.find(c => c.key === col.key || c.name === col.name)
+        if (!existing) {
+          this.context.currentSpreadsheet.columns.push({
+            key: col.key,
+            name: col.name,
+            type: 'text',
+          })
+        }
+      }
+      this.context.currentSpreadsheet.rows.push(...rows)
+    }
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      importedRowCount: rows.length,
+      importedColumnCount: columnsToUse.length,
+      totalRows: this.context.currentSpreadsheet.rows.length,
+      sourceSheet: sheet.name,
+      mode,
+    }
+  }
+
+  /**
+   * 批量更新多个单元格
+   */
+  private async actionUpdateCells(params: {
+    updates: Array<{ row: number; column: string; value: any }>
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('请先打开一个表格')
+    }
+
+    if (!params.updates || params.updates.length === 0) {
+      throw new Error('没有指定要更新的单元格')
+    }
+
+    let successCount = 0
+    const errors: string[] = []
+
+    for (const update of params.updates) {
+      try {
+        // 验证行索引
+        if (update.row < 0 || update.row >= this.context.currentSpreadsheet.rows.length) {
+          errors.push(`行 ${update.row} 不存在`)
+          continue
+        }
+
+        // 验证列
+        const column = this.context.currentSpreadsheet.columns.find(
+          c => c.key === update.column || c.name === update.column
+        )
+        if (!column) {
+          errors.push(`列 "${update.column}" 不存在`)
+          continue
+        }
+
+        // 更新单元格
+        this.context.currentSpreadsheet.rows[update.row][column.key] = update.value
+        successCount++
+      } catch (e: any) {
+        errors.push(`更新 (${update.row}, ${update.column}) 失败: ${e.message}`)
+      }
+    }
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      totalUpdates: params.updates.length,
+      successCount,
+      errorCount: errors.length,
+      errors: errors.length > 0 ? errors : undefined,
+    }
+  }
+}
