@@ -255,8 +255,9 @@ ${pythonEnabled ? '5. 使用 Python/pandas 进行高级数据分析\n6. 执行�
 3. 每个操作都需要单独的 \`\`\`action\`\`\` 代码块
 
 ### 表格操作
-- create_spreadsheet: 创建表格结构 { "name": "表名", "columns": [{"key": "col1", "name": "列名"}] }
+- create_spreadsheet: 创建表格结构 { "name": "表名", "columns": [{"key": "col1", "name": "列名"}], "mergeFirstColumn": false }
   注意：这只创建列结构，不包含数据行！需要配合 add_rows 使用
+  mergeFirstColumn: 可选，当第一列是分类/大类字段时设为 true，会自动合并相同值的单元格（如评估表的评估维度）
 - add_column: 添加单列 { "key": "列key", "name": "列名", "type": "text|number|date" }
 - add_columns: 批量添加多列 { "columns": [{"key": "col1", "name": "列名1"}, {"key": "col2", "name": "列名2"}] }
 - add_rows: 添加数据行（必须在创建表格后使用）{ "rows": [{"col1": "值1", "col2": "值2"}] }
@@ -505,6 +506,7 @@ ${pythonEnabled ? `
           action.result = await this.actionCreateSpreadsheet({
             name: p.name as string,
             columns: p.columns as SpreadsheetColumn[],
+            mergeFirstColumn: p.mergeFirstColumn as boolean | undefined,
           })
           break
 
@@ -703,12 +705,13 @@ ${pythonEnabled ? `
   private async actionCreateSpreadsheet(params: {
     name: string
     columns: SpreadsheetColumn[]
+    mergeFirstColumn?: boolean
   }) {
     if (!this.context.currentProjectId) {
       throw new Error('请先选择一个项目')
     }
 
-    console.log('[WorkspaceAgent] 创建表格:', params.name, '列数:', params.columns?.length || 0)
+    console.log('[WorkspaceAgent] 创建表格:', params.name, '列数:', params.columns?.length || 0, '合并第一列:', params.mergeFirstColumn)
 
     // 创建文档记录
     const doc = await this.projectService.createDocument(
@@ -725,6 +728,11 @@ ${pythonEnabled ? `
       params.name
     )
 
+    // 设置合并第一列选项
+    if (params.mergeFirstColumn) {
+      spreadsheet.mergeFirstColumn = true
+    }
+
     // 保存
     await this.spreadsheetService.saveSpreadsheet(spreadsheet, doc.filePath)
 
@@ -734,7 +742,7 @@ ${pythonEnabled ? `
     this.context.currentDocumentId = doc.id
     this.context.currentSpreadsheet = spreadsheet
 
-    return { documentId: doc.id, columns: (params.columns || []).length }
+    return { documentId: doc.id, columns: (params.columns || []).length, mergeFirstColumn: params.mergeFirstColumn }
   }
 
   private async actionAddColumn(params: {
@@ -2110,5 +2118,41 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       errorCount: errors.length,
       errors: errors.length > 0 ? errors : undefined,
     }
+  }
+
+  /**
+   * 重新排列列的顺序
+   */
+  async reorderColumns(fromIndex: number, toIndex: number): Promise<any> {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('请先打开一个表格')
+    }
+
+    const columns = this.context.currentSpreadsheet.columns
+
+    // 验证索引
+    if (fromIndex < 0 || fromIndex >= columns.length) {
+      throw new Error(`源索引 ${fromIndex} 超出范围 (0-${columns.length - 1})`)
+    }
+
+    if (toIndex < 0 || toIndex >= columns.length) {
+      throw new Error(`目标索引 ${toIndex} 超出范围 (0-${columns.length - 1})`)
+    }
+
+    // 重新排列列数组
+    const newColumns = [...columns]
+    const [movedColumn] = newColumns.splice(fromIndex, 1)
+    newColumns.splice(toIndex, 0, movedColumn)
+
+    this.context.currentSpreadsheet.columns = newColumns
+
+    // 保存到磁盘
+    await this.saveCurrentSpreadsheet()
+
+    // 返回更新后的表格数据
+    if (!this.context.currentDocumentId) {
+      return null
+    }
+    return this.actionGetSpreadsheetData({ documentId: this.context.currentDocumentId })
   }
 }

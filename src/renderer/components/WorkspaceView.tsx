@@ -1,4 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
+import { toPng, toJpeg } from 'html-to-image'
+import MDEditor from '@uiw/react-md-editor'
+import '@uiw/react-md-editor/markdown-editor.css'
+import '@uiw/react-markdown-preview/markdown.css'
 
 interface Project {
   id: string
@@ -41,6 +45,10 @@ interface SpreadsheetColumn {
 interface SpreadsheetData {
   columns: SpreadsheetColumn[]
   rows: Record<string, any>[]
+  mergeFirstColumn?: boolean  // 是否合并第一列相同值的单元格
+  mergedCells?: MergedCell[]  // 合并单元格列表
+  frozenRows?: number         // 冻结行数
+  frozenCols?: number         // 冻结列数
 }
 
 interface FormattedCell {
@@ -64,6 +72,22 @@ interface Message {
 interface EditingCell {
   rowIndex: number
   columnKey: string
+}
+
+// 单元格选择范围
+interface CellSelection {
+  startRow: number
+  startCol: number
+  endRow: number
+  endCol: number
+}
+
+// 合并单元格信息
+interface MergedCell {
+  startRow: number
+  startCol: number
+  endRow: number
+  endCol: number
 }
 
 const CATEGORY_COLORS = [
@@ -128,6 +152,55 @@ export function WorkspaceView() {
   // 排序状态
   const [sortColumn, setSortColumn] = useState<string | null>(null)
   const [sortAscending, setSortAscending] = useState(true)
+
+  // 列宽调整状态
+  const [columnWidths, setColumnWidths] = useState<Record<string, number>>({})
+  const [resizingColumn, setResizingColumn] = useState<{
+    key: string
+    startX: number
+    startWidth: number
+  } | null>(null)
+
+  // 列拖拽排序状态
+  const [draggingColumn, setDraggingColumn] = useState<{
+    key: string
+    index: number
+  } | null>(null)
+  const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null)
+
+  // 导出菜单状态
+  const [showExportMenu, setShowExportMenu] = useState(false)
+  const [showDocExportMenu, setShowDocExportMenu] = useState(false)
+
+  // Markdown 预览模式 - 默认为纯预览模式
+  const [mdPreviewMode, setMdPreviewMode] = useState<'edit' | 'live' | 'preview'>('preview')
+
+  // DOM ref for exporting
+  const spreadsheetRef = useRef<HTMLDivElement>(null)
+  const documentRef = useRef<HTMLDivElement>(null)
+
+  // 语音录入状态
+  const [isRecording, setIsRecording] = useState(false)
+  const [isTranscribing, setIsTranscribing] = useState(false)
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const audioChunksRef = useRef<Blob[]>([])
+  const [voiceTranscript, setVoiceTranscript] = useState<string>('')
+  const startInputTextRef = useRef<string>('')
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  // 单元格选择状态
+  const [selection, setSelection] = useState<CellSelection | null>(null)
+  const [isSelecting, setIsSelecting] = useState(false)
+  const [selectionAnchor, setSelectionAnchor] = useState<{ row: number; col: number } | null>(null)
+
+  // 复制粘贴和撤销重做
+  const [clipboard, setClipboard] = useState<{ data: any[][]; startRow: number; startCol: number } | null>(null)
+  const [undoStack, setUndoStack] = useState<SpreadsheetData[]>([])
+  const [redoStack, setRedoStack] = useState<SpreadsheetData[]>([])
+
+  // 筛选状态
+  const [filters, setFilters] = useState<Record<string, string>>({})
+  const [showFilterMenu, setShowFilterMenu] = useState<{ columnKey: string; x: number; y: number } | null>(null)
 
   // 加载项目列表
   useEffect(() => {
@@ -224,6 +297,23 @@ export function WorkspaceView() {
     }
   }, [isDragging])
 
+  // 列宽拖拽调整
+  useEffect(() => {
+    if (resizingColumn) {
+      document.addEventListener('mousemove', handleResizeMove)
+      document.addEventListener('mouseup', handleResizeEnd)
+      document.body.style.cursor = 'col-resize'
+      document.body.style.userSelect = 'none'
+    }
+
+    return () => {
+      document.removeEventListener('mousemove', handleResizeMove)
+      document.removeEventListener('mouseup', handleResizeEnd)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+    }
+  }, [resizingColumn])
+
   const loadProjects = async () => {
     const list = await window.taskstack.project.list()
     setProjects(list)
@@ -286,6 +376,502 @@ export function WorkspaceView() {
     const formatted = await window.taskstack.workspace.getFormattedSpreadsheet()
     setFormattedSpreadsheet(formatted)
   }
+
+  // 计算第一列的合并信息
+  // 返回每行的 { isGroupStart: boolean, rowSpan: number, groupIndex: number }
+  const getFirstColumnMergeInfo = (rows: Record<string, any>[], firstColumnKey: string) => {
+    if (!rows || rows.length === 0) return []
+
+    const mergeInfo: { isGroupStart: boolean; rowSpan: number; groupIndex: number }[] = []
+    let currentGroupStart = 0
+    let currentValue = rows[0]?.[firstColumnKey]
+    let groupIndex = 0
+
+    for (let i = 0; i < rows.length; i++) {
+      const value = rows[i]?.[firstColumnKey]
+
+      if (i === 0) {
+        // 第一行总是分组开始
+        mergeInfo.push({ isGroupStart: true, rowSpan: 1, groupIndex })
+      } else if (value === currentValue) {
+        // 值相同，继续当前分组
+        mergeInfo.push({ isGroupStart: false, rowSpan: 0, groupIndex })
+        // 更新分组开始行的 rowSpan
+        mergeInfo[currentGroupStart].rowSpan++
+      } else {
+        // 值不同，开始新分组
+        currentGroupStart = i
+        currentValue = value
+        groupIndex++
+        mergeInfo.push({ isGroupStart: true, rowSpan: 1, groupIndex })
+      }
+    }
+
+    return mergeInfo
+  }
+
+  // 获取规范化的选择范围（确保 start <= end）
+  const getNormalizedSelection = (sel: CellSelection) => ({
+    startRow: Math.min(sel.startRow, sel.endRow),
+    endRow: Math.max(sel.startRow, sel.endRow),
+    startCol: Math.min(sel.startCol, sel.endCol),
+    endCol: Math.max(sel.startCol, sel.endCol),
+  })
+
+  // 检查��元格是否在选择范围内
+  const isCellSelected = (rowIndex: number, colIndex: number) => {
+    if (!selection) return false
+    const norm = getNormalizedSelection(selection)
+    return (
+      rowIndex >= norm.startRow &&
+      rowIndex <= norm.endRow &&
+      colIndex >= norm.startCol &&
+      colIndex <= norm.endCol
+    )
+  }
+
+  // 检查单元格是否被合并（返回合并信息或 null）
+  const getMergedCellInfo = (rowIndex: number, colIndex: number): MergedCell | null => {
+    if (!spreadsheet?.mergedCells) return null
+    for (const merged of spreadsheet.mergedCells) {
+      if (
+        rowIndex >= merged.startRow &&
+        rowIndex <= merged.endRow &&
+        colIndex >= merged.startCol &&
+        colIndex <= merged.endCol
+      ) {
+        return merged
+      }
+    }
+    return null
+  }
+
+  // 检查单元格是否是合并区域的主单元格（左上角）
+  const isMergedCellMaster = (rowIndex: number, colIndex: number): boolean => {
+    const merged = getMergedCellInfo(rowIndex, colIndex)
+    return merged !== null && merged.startRow === rowIndex && merged.startCol === colIndex
+  }
+
+  // 检查单元格是否应该被隐藏（是合并区域的非主单元格）
+  const isMergedCellHidden = (rowIndex: number, colIndex: number): boolean => {
+    const merged = getMergedCellInfo(rowIndex, colIndex)
+    return merged !== null && (merged.startRow !== rowIndex || merged.startCol !== colIndex)
+  }
+
+  // 处理单元格点击开始选择
+  const handleCellMouseDown = (e: React.MouseEvent, rowIndex: number, colIndex: number) => {
+    if (e.button !== 0) return // 只处理左键
+
+    // 如果按住 Shift，扩展选择
+    if (e.shiftKey && selectionAnchor) {
+      setSelection({
+        startRow: selectionAnchor.row,
+        startCol: selectionAnchor.col,
+        endRow: rowIndex,
+        endCol: colIndex,
+      })
+    } else if ((e.ctrlKey || e.metaKey) && selection) {
+      // Ctrl+点击 (Windows) 或 Cmd+点击 (macOS)：扩展选择范围
+      // 将当前点击的单元格加入到选择范围中
+      const newStartRow = Math.min(selection.startRow, selection.endRow, rowIndex)
+      const newEndRow = Math.max(selection.startRow, selection.endRow, rowIndex)
+      const newStartCol = Math.min(selection.startCol, selection.endCol, colIndex)
+      const newEndCol = Math.max(selection.startCol, selection.endCol, colIndex)
+      setSelection({
+        startRow: newStartRow,
+        startCol: newStartCol,
+        endRow: newEndRow,
+        endCol: newEndCol,
+      })
+      // 更新锚点为新的起始位置
+      setSelectionAnchor({ row: newStartRow, col: newStartCol })
+    } else {
+      // 开始新的选择
+      setSelectionAnchor({ row: rowIndex, col: colIndex })
+      setSelection({
+        startRow: rowIndex,
+        startCol: colIndex,
+        endRow: rowIndex,
+        endCol: colIndex,
+      })
+      setIsSelecting(true)
+    }
+  }
+
+  // 处理鼠标移动扩展选择
+  const handleCellMouseEnter = (rowIndex: number, colIndex: number) => {
+    if (!isSelecting || !selectionAnchor) return
+    setSelection({
+      startRow: selectionAnchor.row,
+      startCol: selectionAnchor.col,
+      endRow: rowIndex,
+      endCol: colIndex,
+    })
+  }
+
+  // 处理鼠标释放结束选择
+  const handleCellMouseUp = () => {
+    setIsSelecting(false)
+  }
+
+  // 选择整行
+  const handleRowSelect = (rowIndex: number, e: React.MouseEvent) => {
+    if (!spreadsheet) return
+    const colCount = spreadsheet.columns.length
+    if (e.shiftKey && selectionAnchor) {
+      setSelection({
+        startRow: selectionAnchor.row,
+        startCol: 0,
+        endRow: rowIndex,
+        endCol: colCount - 1,
+      })
+    } else if ((e.ctrlKey || e.metaKey) && selection) {
+      // Ctrl+点击：扩展选择以包含新行
+      const newStartRow = Math.min(selection.startRow, selection.endRow, rowIndex)
+      const newEndRow = Math.max(selection.startRow, selection.endRow, rowIndex)
+      setSelection({
+        startRow: newStartRow,
+        startCol: 0,
+        endRow: newEndRow,
+        endCol: colCount - 1,
+      })
+      setSelectionAnchor({ row: newStartRow, col: 0 })
+    } else {
+      setSelectionAnchor({ row: rowIndex, col: 0 })
+      setSelection({
+        startRow: rowIndex,
+        startCol: 0,
+        endRow: rowIndex,
+        endCol: colCount - 1,
+      })
+    }
+  }
+
+  // 选择整列
+  const handleColumnSelect = (colIndex: number, e: React.MouseEvent) => {
+    if (!spreadsheet) return
+    const rowCount = spreadsheet.rows.length
+    if (e.shiftKey && selectionAnchor) {
+      setSelection({
+        startRow: 0,
+        startCol: selectionAnchor.col,
+        endRow: rowCount - 1,
+        endCol: colIndex,
+      })
+    } else if ((e.ctrlKey || e.metaKey) && selection) {
+      // Ctrl+点击：扩展选择以包含新列
+      const newStartCol = Math.min(selection.startCol, selection.endCol, colIndex)
+      const newEndCol = Math.max(selection.startCol, selection.endCol, colIndex)
+      setSelection({
+        startRow: 0,
+        startCol: newStartCol,
+        endRow: rowCount - 1,
+        endCol: newEndCol,
+      })
+      setSelectionAnchor({ row: 0, col: newStartCol })
+    } else {
+      setSelectionAnchor({ row: 0, col: colIndex })
+      setSelection({
+        startRow: 0,
+        startCol: colIndex,
+        endRow: rowCount - 1,
+        endCol: colIndex,
+      })
+    }
+  }
+
+  // 保存当前状态到撤销栈
+  const saveToUndoStack = () => {
+    if (!spreadsheet) return
+    setUndoStack(prev => [...prev.slice(-49), JSON.parse(JSON.stringify(spreadsheet))])
+    setRedoStack([]) // 清空重做栈
+  }
+
+  // 撤销
+  const handleUndo = () => {
+    if (undoStack.length === 0 || !spreadsheet) return
+    const prevState = undoStack[undoStack.length - 1]
+    setRedoStack(prev => [...prev, JSON.parse(JSON.stringify(spreadsheet))])
+    setUndoStack(prev => prev.slice(0, -1))
+    setSpreadsheet(prevState)
+    // 同步到后端
+    if (currentDoc) {
+      window.taskstack.document.update(currentDoc.id, { content: JSON.stringify(prevState) })
+    }
+  }
+
+  // 重做
+  const handleRedo = () => {
+    if (redoStack.length === 0 || !spreadsheet) return
+    const nextState = redoStack[redoStack.length - 1]
+    setUndoStack(prev => [...prev, JSON.parse(JSON.stringify(spreadsheet))])
+    setRedoStack(prev => prev.slice(0, -1))
+    setSpreadsheet(nextState)
+    // 同步到后端
+    if (currentDoc) {
+      window.taskstack.document.update(currentDoc.id, { content: JSON.stringify(nextState) })
+    }
+  }
+
+  // 复制选中的单元格
+  const handleCopy = () => {
+    if (!selection || !spreadsheet) return
+    const norm = getNormalizedSelection(selection)
+    const data: any[][] = []
+    for (let r = norm.startRow; r <= norm.endRow; r++) {
+      const rowData: any[] = []
+      for (let c = norm.startCol; c <= norm.endCol; c++) {
+        const colKey = spreadsheet.columns[c]?.key
+        rowData.push(spreadsheet.rows[r]?.[colKey] ?? '')
+      }
+      data.push(rowData)
+    }
+    setClipboard({ data, startRow: norm.startRow, startCol: norm.startCol })
+
+    // 也复制到系统剪贴板（纯文本格式，Tab 分隔）
+    const text = data.map(row => row.join('\t')).join('\n')
+    navigator.clipboard.writeText(text).catch(console.error)
+  }
+
+  // 粘贴
+  const handlePaste = async () => {
+    if (!selection || !spreadsheet) return
+    saveToUndoStack()
+
+    const norm = getNormalizedSelection(selection)
+    const startRow = norm.startRow
+    const startCol = norm.startCol
+
+    // 优先使用内部剪贴板，否则尝试读取系统剪贴板
+    let pasteData: any[][] = []
+
+    if (clipboard) {
+      pasteData = clipboard.data
+    } else {
+      try {
+        const text = await navigator.clipboard.readText()
+        pasteData = text.split('\n').map(row => row.split('\t'))
+      } catch {
+        return
+      }
+    }
+
+    // 粘贴数据
+    const newRows = [...spreadsheet.rows]
+    for (let r = 0; r < pasteData.length; r++) {
+      const targetRow = startRow + r
+      if (targetRow >= newRows.length) {
+        // 如果超出行数，添加新行
+        const newRow: Record<string, any> = {}
+        spreadsheet.columns.forEach(col => (newRow[col.key] = ''))
+        newRows.push(newRow)
+      }
+      for (let c = 0; c < pasteData[r].length; c++) {
+        const targetCol = startCol + c
+        if (targetCol < spreadsheet.columns.length) {
+          const colKey = spreadsheet.columns[targetCol].key
+          newRows[targetRow][colKey] = pasteData[r][c]
+        }
+      }
+    }
+
+    const updatedSpreadsheet = { ...spreadsheet, rows: newRows }
+    setSpreadsheet(updatedSpreadsheet)
+
+    // 同步到后端
+    if (currentDoc) {
+      await window.taskstack.document.update(currentDoc.id, { content: JSON.stringify(updatedSpreadsheet) })
+    }
+  }
+
+  // 合并选中的单元格
+  const handleMergeCells = async () => {
+    if (!selection || !spreadsheet) return
+    saveToUndoStack()
+
+    const norm = getNormalizedSelection(selection)
+    // 检查是否至少选择了2个单元格
+    if (norm.startRow === norm.endRow && norm.startCol === norm.endCol) return
+
+    const newMerge: MergedCell = {
+      startRow: norm.startRow,
+      startCol: norm.startCol,
+      endRow: norm.endRow,
+      endCol: norm.endCol,
+    }
+
+    // 检查是否与现有合并冲突
+    const existingMerges = spreadsheet.mergedCells || []
+    const conflicting = existingMerges.some(m =>
+      !(newMerge.endRow < m.startRow || newMerge.startRow > m.endRow ||
+        newMerge.endCol < m.startCol || newMerge.startCol > m.endCol)
+    )
+
+    if (conflicting) {
+      alert('选择区域与已合并的单元格重叠')
+      return
+    }
+
+    const updatedSpreadsheet = {
+      ...spreadsheet,
+      mergedCells: [...existingMerges, newMerge],
+    }
+    setSpreadsheet(updatedSpreadsheet)
+
+    // 同步到后端
+    if (currentDoc) {
+      await window.taskstack.document.update(currentDoc.id, { content: JSON.stringify(updatedSpreadsheet) })
+    }
+  }
+
+  // 取消合并单元格
+  const handleUnmergeCells = async () => {
+    if (!selection || !spreadsheet?.mergedCells) return
+    saveToUndoStack()
+
+    const norm = getNormalizedSelection(selection)
+    // 找到与选择区域重叠的合并单元格并移除
+    const remainingMerges = spreadsheet.mergedCells.filter(m =>
+      m.endRow < norm.startRow || m.startRow > norm.endRow ||
+      m.endCol < norm.startCol || m.startCol > norm.endCol
+    )
+
+    if (remainingMerges.length === spreadsheet.mergedCells.length) return // 没有找到要取消的合并
+
+    const updatedSpreadsheet = {
+      ...spreadsheet,
+      mergedCells: remainingMerges,
+    }
+    setSpreadsheet(updatedSpreadsheet)
+
+    // 同步到后端
+    if (currentDoc) {
+      await window.taskstack.document.update(currentDoc.id, { content: JSON.stringify(updatedSpreadsheet) })
+    }
+  }
+
+  // 冻结行列
+  const handleFreeze = async (rows: number, cols: number) => {
+    if (!spreadsheet) return
+    saveToUndoStack()
+
+    const updatedSpreadsheet = {
+      ...spreadsheet,
+      frozenRows: rows,
+      frozenCols: cols,
+    }
+    setSpreadsheet(updatedSpreadsheet)
+
+    if (currentDoc) {
+      await window.taskstack.document.update(currentDoc.id, { content: JSON.stringify(updatedSpreadsheet) })
+    }
+  }
+
+  // 设置筛选
+  const handleSetFilter = (columnKey: string, value: string) => {
+    setFilters(prev => ({
+      ...prev,
+      [columnKey]: value,
+    }))
+    setShowFilterMenu(null)
+  }
+
+  // 清除筛选
+  const handleClearFilter = (columnKey: string) => {
+    setFilters(prev => {
+      const newFilters = { ...prev }
+      delete newFilters[columnKey]
+      return newFilters
+    })
+    setShowFilterMenu(null)
+  }
+
+  // 获取筛选后的行
+  const getFilteredRows = () => {
+    if (!spreadsheet) return []
+    if (Object.keys(filters).length === 0) return spreadsheet.rows
+
+    return spreadsheet.rows.filter(row => {
+      for (const [columnKey, filterValue] of Object.entries(filters)) {
+        if (!filterValue) continue
+        const cellValue = String(row[columnKey] ?? '').toLowerCase()
+        if (!cellValue.includes(filterValue.toLowerCase())) {
+          return false
+        }
+      }
+      return true
+    })
+  }
+
+  // 键盘快捷键处理
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // 只在表格区域有焦点时处理
+      if (!spreadsheet) return
+      if (editingCell) return // 编辑状态不处理
+
+      if ((e.metaKey || e.ctrlKey) && e.key === 'c') {
+        e.preventDefault()
+        handleCopy()
+      } else if ((e.metaKey || e.ctrlKey) && e.key === 'v') {
+        e.preventDefault()
+        handlePaste()
+      } else if ((e.metaKey || e.ctrlKey) && e.key === 'z') {
+        e.preventDefault()
+        if (e.shiftKey) {
+          handleRedo()
+        } else {
+          handleUndo()
+        }
+      } else if ((e.metaKey || e.ctrlKey) && e.key === 'y') {
+        e.preventDefault()
+        handleRedo()
+      } else if (e.key === 'Escape') {
+        setSelection(null)
+        setSelectionAnchor(null)
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selection) {
+          e.preventDefault()
+          handleDeleteSelection()
+        }
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [spreadsheet, selection, editingCell, clipboard, undoStack, redoStack])
+
+  // 删除选中单元格内容
+  const handleDeleteSelection = async () => {
+    if (!selection || !spreadsheet) return
+    saveToUndoStack()
+
+    const norm = getNormalizedSelection(selection)
+    const newRows = [...spreadsheet.rows]
+
+    for (let r = norm.startRow; r <= norm.endRow; r++) {
+      for (let c = norm.startCol; c <= norm.endCol; c++) {
+        const colKey = spreadsheet.columns[c]?.key
+        if (colKey && newRows[r]) {
+          newRows[r] = { ...newRows[r], [colKey]: '' }
+        }
+      }
+    }
+
+    const updatedSpreadsheet = { ...spreadsheet, rows: newRows }
+    setSpreadsheet(updatedSpreadsheet)
+
+    if (currentDoc) {
+      await window.taskstack.document.update(currentDoc.id, { content: JSON.stringify(updatedSpreadsheet) })
+    }
+  }
+
+  // 监听鼠标释放事件（在整个文档上）
+  useEffect(() => {
+    const handleMouseUp = () => setIsSelecting(false)
+    document.addEventListener('mouseup', handleMouseUp)
+    return () => document.removeEventListener('mouseup', handleMouseUp)
+  }, [])
 
   const createProject = async () => {
     if (!newProjectName.trim()) return
@@ -393,6 +979,172 @@ export function WorkspaceView() {
       ])
     }
     setIsProcessing(false)
+  }
+
+  // 文件上传处理 - 与右上角上传按钮功能一致
+  const handleFileAttach = async () => {
+    const filePath = await window.taskstack.file.select()
+    if (!filePath) return
+
+    setIsProcessing(true)
+    try {
+      const result = await window.taskstack.file.upload(filePath)
+      setMessages(prev => [
+        ...prev,
+        {
+          id: Date.now().toString(),
+          role: 'assistant',
+          content: result.summary,
+        },
+      ])
+    } catch (e: any) {
+      setMessages(prev => [
+        ...prev,
+        {
+          id: Date.now().toString(),
+          role: 'assistant',
+          content: `上传失败: ${e.message}`,
+        },
+      ])
+    }
+    setIsProcessing(false)
+  }
+
+  // 语音录入处理 - 使用 MediaRecorder + Whisper 本地识别
+  const startRecording = async () => {
+    try {
+      console.log('[startRecording] 开始启动录音')
+
+      // 请求麦克风权限
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+
+      // 创建 MediaRecorder 实例
+      const mediaRecorder = new MediaRecorder(stream, {
+        mimeType: 'audio/webm;codecs=opus'
+      })
+
+      // 保存开始录音时的输入框文本
+      startInputTextRef.current = input
+      audioChunksRef.current = []
+
+      console.log('[startRecording] 保存的原始输入文本:', startInputTextRef.current)
+
+      // 收集音频数据
+      mediaRecorder.ondataavailable = (event) => {
+        if (event.data.size > 0) {
+          audioChunksRef.current.push(event.data)
+          console.log('[ondataavailable] 收到音频数据块，大小:', event.data.size)
+        }
+      }
+
+      // 录音停止时处理
+      mediaRecorder.onstop = async () => {
+        console.log('[onstop] 录音停止，开始处理音频')
+
+        // 停止所有音轨
+        stream.getTracks().forEach(track => track.stop())
+
+        // 创建音频 Blob
+        const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' })
+        console.log('[onstop] 音频 Blob 大小:', audioBlob.size)
+
+        if (audioBlob.size < 1000) {
+          console.log('[onstop] 音频太短，跳过识别')
+          setVoiceTranscript('')
+          setIsRecording(false)
+          setIsTranscribing(false)
+          return
+        }
+
+        // 转换为 ArrayBuffer
+        const arrayBuffer = await audioBlob.arrayBuffer()
+
+        setIsTranscribing(true)
+        setVoiceTranscript('正在识别...')
+
+        try {
+          console.log('[onstop] 调用 Whisper 服务进行识别...')
+          const result = await window.taskstack.voice.transcribe(arrayBuffer, 'zh')
+          console.log('[onstop] 识别结果:', result)
+
+          if (result.text) {
+            const newText = startInputTextRef.current + result.text
+            setInput(newText)
+            setVoiceTranscript(result.text)
+          } else {
+            setVoiceTranscript('')
+          }
+        } catch (error: any) {
+          console.error('[onstop] 语音识别失败:', error)
+          setMessages(prev => [
+            ...prev,
+            {
+              id: Date.now().toString(),
+              role: 'assistant',
+              content: `语音识别失败: ${error.message || '未知错误'}\n\n首次使用需要下载 Whisper 模型（约 140MB），请确保网络连接正常。`,
+            },
+          ])
+          setVoiceTranscript('')
+        } finally {
+          setIsTranscribing(false)
+          setIsRecording(false)
+        }
+      }
+
+      // 开始录音
+      mediaRecorder.start(100) // 每 100ms 收集一次数据
+      mediaRecorderRef.current = mediaRecorder
+      setIsRecording(true)
+      setVoiceTranscript('')
+      console.log('[startRecording] 录音已开始')
+
+    } catch (e: any) {
+      console.error('[startRecording] 启动录音失败:', e)
+      let errorMessage = `无法启动录音: ${e.message || '未知错误'}`
+
+      if (e.name === 'NotAllowedError' || e.name === 'PermissionDeniedError') {
+        if (window.taskstack.platform.isMac) {
+          errorMessage = '无法访问麦克风。\n\n请在系统设置中授予麦克风权限：\n1. 打开"系统设置" > "隐私与安全性" > "麦克风"\n2. 找到并勾选 "TaskStack"\n3. 重启应用'
+        } else {
+          errorMessage = '无法访问麦克风，请在系统设置中允许麦克风访问。'
+        }
+      } else if (e.name === 'NotFoundError') {
+        errorMessage = '未检测到麦克风设备，请连接麦克风后重试。'
+      }
+
+      setMessages(prev => [
+        ...prev,
+        {
+          id: Date.now().toString(),
+          role: 'assistant',
+          content: errorMessage,
+        },
+      ])
+      setIsRecording(false)
+    }
+  }
+
+  const stopRecording = () => {
+    console.log('[stopRecording] 被调用')
+    console.log('[stopRecording] mediaRecorderRef.current:', mediaRecorderRef.current)
+    console.log('[stopRecording] isRecording:', isRecording)
+
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop()
+        console.log('[stopRecording] 已调用 mediaRecorder.stop()')
+      } catch (e) {
+        console.error('[stopRecording] 停止录音失败:', e)
+        setIsRecording(false)
+        setIsTranscribing(false)
+        setVoiceTranscript('')
+      }
+    } else {
+      console.warn('[stopRecording] mediaRecorder 不可用或已停止')
+      setIsRecording(false)
+      setIsTranscribing(false)
+      setVoiceTranscript('')
+    }
   }
 
   const handleSend = async () => {
@@ -505,6 +1257,9 @@ export function WorkspaceView() {
       )
       if (updatedSpreadsheet) {
         setSpreadsheet(updatedSpreadsheet)
+        // 同时更新格式化后的数据
+        const formatted = await window.taskstack.workspace.getFormattedSpreadsheet()
+        setFormattedSpreadsheet(formatted)
       }
     } catch (e: any) {
       console.error('保存单元格失败:', e.message)
@@ -596,6 +1351,238 @@ export function WorkspaceView() {
     } catch (e: any) {
       console.error('排序失败:', e.message)
       loadSpreadsheet()
+    }
+  }
+
+  // 列宽调整 - 开始拖拽
+  const handleResizeStart = (e: React.MouseEvent, columnKey: string) => {
+    e.preventDefault()
+    const currentWidth = columnWidths[columnKey] || 150 // 默认宽度 150px
+    setResizingColumn({
+      key: columnKey,
+      startX: e.clientX,
+      startWidth: currentWidth,
+    })
+  }
+
+  // 列宽调整 - 拖拽过程
+  const handleResizeMove = (e: MouseEvent) => {
+    if (!resizingColumn) return
+    const diff = e.clientX - resizingColumn.startX
+    const newWidth = Math.max(50, resizingColumn.startWidth + diff) // 最小宽度 50px
+    setColumnWidths(prev => ({
+      ...prev,
+      [resizingColumn.key]: newWidth,
+    }))
+  }
+
+  // 列宽调整 - 结束拖拽
+  const handleResizeEnd = () => {
+    setResizingColumn(null)
+  }
+
+  // 双击自适应列宽
+  const handleAutoFitColumn = (columnKey: string) => {
+    if (!spreadsheet) return
+
+    // 计算该列的最大内容宽度
+    let maxWidth = 100 // 最小宽度
+    const column = spreadsheet.columns.find(col => col.key === columnKey)
+    if (!column) return
+
+    // 测量表头宽度
+    const headerWidth = column.name.length * 8 + 40 // 粗略估算
+    maxWidth = Math.max(maxWidth, headerWidth)
+
+    // 测量数据单元格宽度
+    spreadsheet.rows.forEach((row: any) => {
+      const value = String(row[columnKey] ?? '')
+      const cellWidth = value.length * 8 + 20 // 粗略估算
+      maxWidth = Math.max(maxWidth, cellWidth)
+    })
+
+    // 设置最大宽度上限
+    maxWidth = Math.min(maxWidth, 500)
+
+    setColumnWidths(prev => ({
+      ...prev,
+      [columnKey]: maxWidth,
+    }))
+  }
+
+  // 列拖拽重排序 - 开始拖拽
+  const handleColumnDragStart = (e: React.DragEvent, columnKey: string, index: number) => {
+    setDraggingColumn({ key: columnKey, index })
+    e.dataTransfer.effectAllowed = 'move'
+  }
+
+  // 列拖拽重排序 - 拖拽经过
+  const handleColumnDragOver = (e: React.DragEvent, index: number) => {
+    e.preventDefault()
+    if (draggingColumn && draggingColumn.index !== index) {
+      setDropTargetIndex(index)
+    }
+  }
+
+  // 列拖拽重排序 - 放下
+  const handleColumnDrop = async (e: React.DragEvent, toIndex: number) => {
+    e.preventDefault()
+    if (!draggingColumn || !currentDoc) return
+
+    const fromIndex = draggingColumn.index
+    if (fromIndex === toIndex) {
+      setDraggingColumn(null)
+      setDropTargetIndex(null)
+      return
+    }
+
+    try {
+      const updatedSpreadsheet = await window.taskstack.workspace.reorderColumns(fromIndex, toIndex)
+      if (updatedSpreadsheet) {
+        setSpreadsheet(updatedSpreadsheet)
+      }
+    } catch (e: any) {
+      console.error('列重排序失败:', e.message)
+      loadSpreadsheet()
+    }
+
+    setDraggingColumn(null)
+    setDropTargetIndex(null)
+  }
+
+  // 列拖拽重排序 - 结束拖拽
+  const handleColumnDragEnd = () => {
+    setDraggingColumn(null)
+    setDropTargetIndex(null)
+  }
+
+  // 导出表格
+  const handleExportSpreadsheet = async (format: 'pdf' | 'word' | 'png' | 'jpeg') => {
+    if (!spreadsheet) return
+    setShowExportMenu(false)
+
+    try {
+      if (format === 'png' || format === 'jpeg') {
+        // 图片导出
+        if (!spreadsheetRef.current) {
+          console.error('表格 DOM 未找到')
+          return
+        }
+
+        const dataUrl = format === 'png'
+          ? await toPng(spreadsheetRef.current, { quality: 1.0 })
+          : await toJpeg(spreadsheetRef.current, { quality: 0.95 })
+
+        const path = await window.taskstack.file.saveImage(
+          dataUrl,
+          currentDoc?.name || 'spreadsheet',
+          format
+        )
+
+        if (path) {
+          setMessages(prev => [
+            ...prev,
+            {
+              id: Date.now().toString(),
+              role: 'assistant',
+              content: `表格已导出为图片: ${path}`,
+            },
+          ])
+        }
+      } else {
+        // PDF 或 Word 导出
+        const exportFn = format === 'pdf'
+          ? window.taskstack.export.spreadsheetToPDF
+          : window.taskstack.export.spreadsheetToWord
+
+        const path = await exportFn(spreadsheet, currentDoc?.name)
+        if (path) {
+          setMessages(prev => [
+            ...prev,
+            {
+              id: Date.now().toString(),
+              role: 'assistant',
+              content: `表格已导出为 ${format.toUpperCase()}: ${path}`,
+            },
+          ])
+        }
+      }
+    } catch (e: any) {
+      console.error('导出失败:', e.message)
+      setMessages(prev => [
+        ...prev,
+        {
+          id: Date.now().toString(),
+          role: 'assistant',
+          content: `导出失败: ${e.message}`,
+        },
+      ])
+    }
+  }
+
+  // 导出文档
+  const handleExportDocument = async (format: 'pdf' | 'word' | 'png') => {
+    setShowDocExportMenu(false)
+
+    try {
+      if (format === 'png') {
+        // 图片导出
+        if (!documentRef.current) {
+          console.error('文档 DOM 未找到')
+          return
+        }
+
+        const dataUrl = await toPng(documentRef.current, { quality: 1.0 })
+        const path = await window.taskstack.file.saveImage(
+          dataUrl,
+          currentDoc?.name || 'document',
+          format
+        )
+
+        if (path) {
+          setMessages(prev => [
+            ...prev,
+            {
+              id: Date.now().toString(),
+              role: 'assistant',
+              content: `文档已导出为图片: ${path}`,
+            },
+          ])
+        }
+      } else {
+        // PDF 或 Word 导出
+        // 获取文档内容
+        const content = messages
+          .filter(msg => msg.role === 'assistant')
+          .map(msg => msg.content)
+          .join('\n\n')
+
+        const exportFn = format === 'pdf'
+          ? window.taskstack.export.documentToPDF
+          : window.taskstack.export.documentToWord
+
+        const path = await exportFn(content, currentDoc?.name)
+        if (path) {
+          setMessages(prev => [
+            ...prev,
+            {
+              id: Date.now().toString(),
+              role: 'assistant',
+              content: `文档已导出为 ${format.toUpperCase()}: ${path}`,
+            },
+          ])
+        }
+      }
+    } catch (e: any) {
+      console.error('导出失败:', e.message)
+      setMessages(prev => [
+        ...prev,
+        {
+          id: Date.now().toString(),
+          role: 'assistant',
+          content: `导出失败: ${e.message}`,
+        },
+      ])
     }
   }
 
@@ -985,13 +1972,6 @@ export function WorkspaceView() {
                   </button>
                 </>
               )}
-              <button
-                onClick={handleUpload}
-                disabled={isProcessing}
-                className="text-xs px-2 py-1 text-ink-600 hover:bg-paper-300 rounded disabled:opacity-50"
-              >
-                📎 上传
-              </button>
             </div>
           </div>
 
@@ -1027,16 +2007,132 @@ export function WorkspaceView() {
             </div>
           )}
 
+          {/* 电子表格工具栏 */}
+          {spreadsheet && (
+            <div className="flex items-center gap-1 px-3 py-1.5 border-b border-paper-400 bg-paper-200 text-xs flex-wrap">
+              {/* 撤销重做 */}
+              <button
+                onClick={handleUndo}
+                disabled={undoStack.length === 0}
+                className="px-2 py-1 rounded hover:bg-paper-300 disabled:opacity-40 disabled:cursor-not-allowed"
+                title="撤销 (Ctrl+Z)"
+              >
+                ↩ 撤销
+              </button>
+              <button
+                onClick={handleRedo}
+                disabled={redoStack.length === 0}
+                className="px-2 py-1 rounded hover:bg-paper-300 disabled:opacity-40 disabled:cursor-not-allowed"
+                title="重做 (Ctrl+Y)"
+              >
+                ↪ 重做
+              </button>
+              <div className="w-px h-4 bg-paper-400 mx-1" />
+
+              {/* 复制粘贴 */}
+              <button
+                onClick={handleCopy}
+                disabled={!selection}
+                className="px-2 py-1 rounded hover:bg-paper-300 disabled:opacity-40 disabled:cursor-not-allowed"
+                title="复制 (Ctrl+C)"
+              >
+                📋 复制
+              </button>
+              <button
+                onClick={handlePaste}
+                disabled={!selection}
+                className="px-2 py-1 rounded hover:bg-paper-300 disabled:opacity-40 disabled:cursor-not-allowed"
+                title="粘贴 (Ctrl+V)"
+              >
+                📄 粘贴
+              </button>
+              <div className="w-px h-4 bg-paper-400 mx-1" />
+
+              {/* 合并单元格 */}
+              <button
+                onClick={handleMergeCells}
+                disabled={!selection || (selection.startRow === selection.endRow && selection.startCol === selection.endCol)}
+                className="px-2 py-1 rounded hover:bg-paper-300 disabled:opacity-40 disabled:cursor-not-allowed"
+                title="合并单元格"
+              >
+                ⊞ 合并
+              </button>
+              <button
+                onClick={handleUnmergeCells}
+                disabled={!selection || !spreadsheet.mergedCells?.length}
+                className="px-2 py-1 rounded hover:bg-paper-300 disabled:opacity-40 disabled:cursor-not-allowed"
+                title="取消合并"
+              >
+                ⊟ 取消合并
+              </button>
+              <div className="w-px h-4 bg-paper-400 mx-1" />
+
+              {/* 冻结 */}
+              <div className="relative group">
+                <button className="px-2 py-1 rounded hover:bg-paper-300">
+                  ❄ 冻结 ▾
+                </button>
+                <div className="absolute left-0 top-full mt-1 bg-white border border-paper-300 rounded shadow-lg z-50 min-w-32 hidden group-hover:block">
+                  <button
+                    onClick={() => handleFreeze(1, 0)}
+                    className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
+                  >
+                    冻结首行
+                  </button>
+                  <button
+                    onClick={() => handleFreeze(0, 1)}
+                    className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
+                  >
+                    冻结首列
+                  </button>
+                  <button
+                    onClick={() => handleFreeze(1, 1)}
+                    className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
+                  >
+                    冻结首行首列
+                  </button>
+                  <button
+                    onClick={() => handleFreeze(0, 0)}
+                    className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
+                  >
+                    取消冻结
+                  </button>
+                </div>
+              </div>
+              <div className="w-px h-4 bg-paper-400 mx-1" />
+
+              {/* 筛选状态 */}
+              {Object.keys(filters).length > 0 && (
+                <span className="text-primary-600">
+                  已筛选 ({Object.keys(filters).length}列)
+                  <button
+                    onClick={() => setFilters({})}
+                    className="ml-1 text-red-500 hover:text-red-600"
+                  >
+                    ×
+                  </button>
+                </span>
+              )}
+
+              {/* 选择信息 */}
+              {selection && (
+                <span className="ml-auto text-ink-500">
+                  选中: {Math.abs(selection.endRow - selection.startRow) + 1} 行 × {Math.abs(selection.endCol - selection.startCol) + 1} 列
+                </span>
+              )}
+            </div>
+          )}
+
           {/* 表格内容 */}
           <div className="flex-1 min-h-0 overflow-auto p-3">
             {spreadsheet ? (
-              <div className="text-xs" style={{ width: 'fit-content', minWidth: '100%' }}>
+              <div ref={spreadsheetRef} className="text-xs select-none" style={{ width: 'fit-content', minWidth: '100%' }}>
                 {/* 表头 */}
                 <div className="flex bg-paper-400 rounded-t sticky top-0 z-10" style={{ width: 'max-content', minWidth: '100%' }}>
                   <div className="flex-shrink-0 w-10 px-2 py-2 font-medium text-ink-500 text-center border-r border-paper-500">
                     #
                   </div>
-                  {spreadsheet.columns.map(col => {
+                  {spreadsheet.columns.map((col, colIndex) => {
                     const formatType = col.format?.type || 'general'
                     const formatIcon = formatType === 'number' ? '#' :
                                        formatType === 'currency' ? '$' :
@@ -1044,17 +2140,25 @@ export function WorkspaceView() {
                                        formatType === 'date' ? '📅' :
                                        formatType === 'datetime' ? '🕐' : ''
                     const isSorted = sortColumn === col.key
+                    const colWidth = columnWidths[col.key] || 128
+                    const isDragging = draggingColumn?.key === col.key
+                    const isDropTarget = dropTargetIndex === colIndex
+
                     return (
                       <div
                         key={col.key}
-                        className="flex-shrink-0 px-2 py-2 font-medium text-ink-700 truncate border-r border-paper-500 last:border-r-0 cursor-pointer hover:bg-paper-500 select-none"
-                        style={{ width: '128px', minWidth: '128px' }}
-                        title={`${col.name}${formatType !== 'general' ? ` (${formatType})` : ''} - 点击排序，右键设置格式`}
-                        onClick={() => sortByColumn(col.key)}
+                        draggable
+                        onDragStart={(e) => handleColumnDragStart(e, col.key, colIndex)}
+                        onDragOver={(e) => handleColumnDragOver(e, colIndex)}
+                        onDrop={(e) => handleColumnDrop(e, colIndex)}
+                        onDragEnd={handleColumnDragEnd}
+                        className={`flex-shrink-0 px-2 py-2 font-medium text-ink-700 border-r border-paper-500 last:border-r-0 cursor-move hover:bg-paper-500 select-none relative ${isDragging ? 'opacity-50' : ''} ${isDropTarget ? 'bg-primary-100' : ''}`}
+                        style={{ width: `${colWidth}px`, minWidth: `${colWidth}px` }}
+                        title={`${col.name}${formatType !== 'general' ? ` (${formatType})` : ''} - 拖拽移动，拖拽边缘调整宽度，双击自适应，点击排序`}
                         onContextMenu={(e) => handleColumnContextMenu(e, col.key, col.name)}
                       >
                         <div className="flex items-center gap-1">
-                          <span className="truncate flex-1">{col.name}</span>
+                          <span className="truncate flex-1" onClick={() => sortByColumn(col.key)}>{col.name}</span>
                           {isSorted && (
                             <span className="text-xs text-primary-600 flex-shrink-0">
                               {sortAscending ? '↑' : '↓'}
@@ -1064,6 +2168,13 @@ export function WorkspaceView() {
                             <span className="text-xs text-ink-400 flex-shrink-0">{formatIcon}</span>
                           )}
                         </div>
+                        {/* 调整列宽手柄 */}
+                        <div
+                          className="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-primary-500 z-20"
+                          onMouseDown={(e) => handleResizeStart(e, col.key)}
+                          onDoubleClick={() => handleAutoFitColumn(col.key)}
+                          onClick={(e) => e.stopPropagation()}
+                        />
                       </div>
                     )
                   })}
@@ -1071,7 +2182,7 @@ export function WorkspaceView() {
                 </div>
 
                 {/* 数据行 */}
-                <div className="border border-paper-400 border-t-0 rounded-b bg-white" style={{ width: 'max-content', minWidth: '100%' }}>
+                <div className="border border-paper-400 border-t-0 rounded-b bg-white relative" style={{ width: 'max-content', minWidth: '100%' }}>
                   {spreadsheet.rows.length === 0 ? (
                     <div className="text-center text-ink-400 py-8">
                       暂无数据
@@ -1084,77 +2195,227 @@ export function WorkspaceView() {
                       </button>
                     </div>
                   ) : (
-                    spreadsheet.rows.map((row, rowIndex) => (
-                      <div
-                        key={rowIndex}
-                        className="flex border-b border-paper-300 last:border-b-0 hover:bg-paper-100 group"
-                      >
-                        {/* 行号 */}
-                        <div className="flex-shrink-0 w-10 px-2 py-1.5 text-ink-400 text-center border-r border-paper-300 bg-paper-100">
-                          {rowIndex + 1}
-                        </div>
+                    (() => {
+                      // 计算第一列合并信息（如果启用）
+                      const firstColumnKey = spreadsheet.columns[0]?.key
+                      const mergeInfo = spreadsheet.mergeFirstColumn && firstColumnKey
+                        ? getFirstColumnMergeInfo(spreadsheet.rows, firstColumnKey)
+                        : null
 
-                        {/* 数据单元格 */}
-                        {spreadsheet.columns.map(col => {
-                          const formattedCell = getFormattedCellValue(rowIndex, col.key)
-                          const rawValue = getRawCellValue(rowIndex, col.key)
-                          const displayValue = formattedCell?.formatted ?? String(rawValue ?? '')
-                          const isFormula = formattedCell?.isFormula || (typeof rawValue === 'string' && rawValue.startsWith('='))
-                          const hasError = formattedCell?.error
+                      // 计算每列的起始位置（用于合并单元格的定位）
+                      const colPositions: number[] = []
+                      let pos = 40 // 行号列宽度
+                      spreadsheet.columns.forEach(col => {
+                        colPositions.push(pos)
+                        pos += columnWidths[col.key] || 128
+                      })
 
-                          return (
-                            <div
-                              key={col.key}
-                              className="flex-shrink-0 border-r border-paper-300 last:border-r-0"
-                              style={{ width: '128px', minWidth: '128px' }}
-                            >
-                              {editingCell?.rowIndex === rowIndex &&
-                              editingCell?.columnKey === col.key ? (
-                                <input
-                                  ref={editInputRef}
-                                  type="text"
-                                  value={editValue}
-                                  onChange={e => setEditValue(e.target.value)}
-                                  onKeyDown={handleCellKeyDown}
-                                  onBlur={saveCell}
-                                  className="w-full px-2 py-1.5 text-ink-800 bg-white border-2 border-primary-500 outline-none"
-                                />
-                              ) : (
+                      const rowHeight = 32 // 每行高度
+
+                      return (
+                        <>
+                          {/* 普通单元格 */}
+                          {spreadsheet.rows.map((row, rowIndex) => {
+                            const rowMergeInfo = mergeInfo?.[rowIndex]
+                            const isGroupStart = rowMergeInfo?.isGroupStart ?? true
+                            const rowSpan = rowMergeInfo?.rowSpan ?? 1
+                            const isGroupEnd = mergeInfo
+                              ? (rowIndex === spreadsheet.rows.length - 1 ||
+                                 mergeInfo[rowIndex + 1]?.isGroupStart)
+                              : true
+
+                            return (
+                              <div
+                                key={rowIndex}
+                                className={`flex hover:bg-paper-100 group ${
+                                  isGroupEnd ? 'border-b border-paper-400' : 'border-b border-paper-200'
+                                }`}
+                                style={{ height: `${rowHeight}px` }}
+                              >
+                                {/* 行号 - 点击选择整行 */}
                                 <div
-                                  className={`px-2 py-1.5 truncate cursor-pointer hover:bg-primary-50 ${
-                                    hasError ? 'text-red-500 bg-red-50' : 'text-ink-600'
-                                  } ${isFormula ? 'relative' : ''}`}
-                                  onClick={() => startEditing(rowIndex, col.key, rawValue)}
-                                  title={isFormula ? `公式: ${rawValue}\n结果: ${displayValue}` : String(rawValue ?? '')}
+                                  className="flex-shrink-0 w-10 px-2 py-1.5 text-ink-400 text-center border-r border-paper-300 bg-paper-100 cursor-pointer hover:bg-paper-200"
+                                  onClick={(e) => handleRowSelect(rowIndex, e)}
                                 >
-                                  {isFormula && (
-                                    <span className="absolute top-0 left-0 text-[8px] text-primary-500 leading-none">ƒ</span>
-                                  )}
-                                  {hasError ? (
-                                    <span className="text-red-500" title={formattedCell?.error}>
-                                      {formattedCell?.error}
-                                    </span>
-                                  ) : displayValue || (
-                                    <span className="text-ink-300 italic">空</span>
-                                  )}
+                                  {rowIndex + 1}
                                 </div>
-                              )}
-                            </div>
-                          )
-                        })}
 
-                        {/* 删除按钮 */}
-                        <div className="flex-shrink-0 w-10 px-2 py-1.5 text-center">
-                          <button
-                            onClick={() => deleteRow(rowIndex)}
-                            className="opacity-0 group-hover:opacity-100 text-red-500 hover:text-red-600 transition-opacity"
-                            title="删除行"
-                          >
-                            ×
-                          </button>
-                        </div>
-                      </div>
-                    ))
+                                {/* 数据单元格 */}
+                                {spreadsheet.columns.map((col, colIndex) => {
+                                  const formattedCell = getFormattedCellValue(rowIndex, col.key)
+                                  const rawValue = getRawCellValue(rowIndex, col.key)
+                                  const displayValue = formattedCell?.formatted ?? String(rawValue ?? '')
+                                  const isFormula = formattedCell?.isFormula || (typeof rawValue === 'string' && rawValue.startsWith('='))
+                                  const hasError = formattedCell?.error
+                                  const colWidth = columnWidths[col.key] || 128
+
+                                  // 第一列特殊处理（合并显示）
+                                  const isFirstColumn = colIndex === 0 && mergeInfo
+                                  const shouldShowFirstColumnValue = !isFirstColumn || isGroupStart
+
+                                  // 检查是否被选中
+                                  const isSelected = isCellSelected(rowIndex, colIndex)
+                                  // 检查是否是合并区域的隐藏单元格
+                                  const isHiddenByMerge = isMergedCellHidden(rowIndex, colIndex)
+                                  const mergedInfo = getMergedCellInfo(rowIndex, colIndex)
+                                  const isMaster = isMergedCellMaster(rowIndex, colIndex)
+
+                                  // 如果单元格是合并区域的一部分（无论主还是非主），都渲染空白占位
+                                  if (mergedInfo) {
+                                    return (
+                                      <div
+                                        key={col.key}
+                                        className="flex-shrink-0 border-r border-paper-300 last:border-r-0"
+                                        style={{
+                                          width: `${colWidth}px`,
+                                          minWidth: `${colWidth}px`,
+                                        }}
+                                      />
+                                    )
+                                  }
+
+                                  return (
+                                    <div
+                                      key={col.key}
+                                      className={`flex-shrink-0 border-r border-paper-300 last:border-r-0 ${
+                                        isFirstColumn && !isGroupEnd ? 'border-b-0' : ''
+                                      } ${isFirstColumn && rowSpan > 1 ? 'bg-paper-50' : ''} ${
+                                        isSelected ? 'bg-primary-100 ring-1 ring-primary-400 ring-inset' : ''
+                                      }`}
+                                      style={{
+                                        width: `${colWidth}px`,
+                                        minWidth: `${colWidth}px`,
+                                      }}
+                                      onMouseDown={(e) => handleCellMouseDown(e, rowIndex, colIndex)}
+                                      onMouseEnter={() => handleCellMouseEnter(rowIndex, colIndex)}
+                                      onMouseUp={handleCellMouseUp}
+                                    >
+                                      {editingCell?.rowIndex === rowIndex &&
+                                      editingCell?.columnKey === col.key ? (
+                                        <input
+                                          ref={editInputRef}
+                                          type="text"
+                                          value={editValue}
+                                          onChange={e => setEditValue(e.target.value)}
+                                          onKeyDown={handleCellKeyDown}
+                                          onBlur={saveCell}
+                                          className="w-full px-2 py-1.5 text-ink-800 bg-white border-2 border-primary-500 outline-none"
+                                        />
+                                      ) : (
+                                        <div
+                                          className={`px-2 py-1.5 truncate cursor-pointer hover:bg-primary-50 ${
+                                            hasError ? 'text-red-500 bg-red-50' : 'text-ink-600'
+                                          } ${isFormula ? 'relative' : ''} ${
+                                            isFirstColumn && isGroupStart && rowSpan > 1 ? 'font-medium' : ''
+                                          }`}
+                                          onDoubleClick={() => startEditing(rowIndex, col.key, rawValue)}
+                                          title={isFormula ? `公式: ${rawValue}\n结果: ${displayValue}` : String(rawValue ?? '')}
+                                        >
+                                          {isFormula && (
+                                            <span className="absolute top-0 left-0 text-[8px] text-primary-500 leading-none">ƒ</span>
+                                          )}
+                                          {shouldShowFirstColumnValue ? (
+                                            hasError ? (
+                                              <span className="text-red-500" title={formattedCell?.error}>
+                                                {formattedCell?.error}
+                                              </span>
+                                            ) : displayValue || (
+                                              <span className="text-ink-300 italic">空</span>
+                                            )
+                                          ) : (
+                                            // 被合并的单元格显示空白
+                                            <span className="invisible">{displayValue || '-'}</span>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )
+                                })}
+
+                                {/* 删除按钮 */}
+                                <div className="flex-shrink-0 w-10 px-2 py-1.5 text-center">
+                                  <button
+                                    onClick={() => deleteRow(rowIndex)}
+                                    className="opacity-0 group-hover:opacity-100 text-red-500 hover:text-red-600 transition-opacity"
+                                    title="删除行"
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+                              </div>
+                            )
+                          })}
+
+                          {/* 合并单元格覆盖层 - 使用绝对定位 */}
+                          {spreadsheet.mergedCells?.map((merged, mergeIndex) => {
+                            const mergedWidth = spreadsheet.columns
+                              .slice(merged.startCol, merged.endCol + 1)
+                              .reduce((sum, c) => sum + (columnWidths[c.key] || 128), 0)
+                            const mergedHeight = (merged.endRow - merged.startRow + 1) * rowHeight
+                            const left = colPositions[merged.startCol]
+                            const top = merged.startRow * rowHeight
+
+                            // 获取主单元格的值
+                            const masterCol = spreadsheet.columns[merged.startCol]
+                            const formattedCell = getFormattedCellValue(merged.startRow, masterCol.key)
+                            const rawValue = getRawCellValue(merged.startRow, masterCol.key)
+                            const displayValue = formattedCell?.formatted ?? String(rawValue ?? '')
+                            const isFormula = formattedCell?.isFormula || (typeof rawValue === 'string' && rawValue.startsWith('='))
+                            const hasError = formattedCell?.error
+                            const isSelected = isCellSelected(merged.startRow, merged.startCol)
+
+                            return (
+                              <div
+                                key={`merge-${mergeIndex}`}
+                                className={`absolute bg-white border border-paper-300 ${
+                                  isSelected ? 'bg-primary-100 ring-2 ring-primary-400 ring-inset z-20' : 'z-10'
+                                }`}
+                                style={{
+                                  left: `${left}px`,
+                                  top: `${top}px`,
+                                  width: `${mergedWidth}px`,
+                                  height: `${mergedHeight}px`,
+                                }}
+                                onMouseDown={(e) => handleCellMouseDown(e, merged.startRow, merged.startCol)}
+                                onMouseUp={handleCellMouseUp}
+                              >
+                                {editingCell?.rowIndex === merged.startRow &&
+                                editingCell?.columnKey === masterCol.key ? (
+                                  <input
+                                    ref={editInputRef}
+                                    type="text"
+                                    value={editValue}
+                                    onChange={e => setEditValue(e.target.value)}
+                                    onKeyDown={handleCellKeyDown}
+                                    onBlur={saveCell}
+                                    className="w-full h-full px-2 py-1.5 text-ink-800 bg-white border-2 border-primary-500 outline-none"
+                                  />
+                                ) : (
+                                  <div
+                                    className={`px-2 py-1.5 h-full flex items-center cursor-pointer hover:bg-primary-50 ${
+                                      hasError ? 'text-red-500 bg-red-50' : 'text-ink-600'
+                                    } ${isFormula ? 'relative' : ''}`}
+                                    onDoubleClick={() => startEditing(merged.startRow, masterCol.key, rawValue)}
+                                    title={isFormula ? `公式: ${rawValue}\n结果: ${displayValue}` : String(rawValue ?? '')}
+                                  >
+                                    {isFormula && (
+                                      <span className="absolute top-0 left-0 text-[8px] text-primary-500 leading-none">ƒ</span>
+                                    )}
+                                    {hasError ? (
+                                      <span className="text-red-500" title={formattedCell?.error}>
+                                        {formattedCell?.error}
+                                      </span>
+                                    ) : displayValue || (
+                                      <span className="text-ink-300 italic">空</span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </>
+                      )
+                    })()
                   )}
                 </div>
 
@@ -1163,26 +2424,104 @@ export function WorkspaceView() {
                   <span>
                     共 {spreadsheet.columns.length} 列, {spreadsheet.rows.length} 行
                   </span>
-                  <div className="flex gap-2">
+                  <div className="flex gap-2 items-center relative">
                     <button
                       onClick={addRow}
                       className="text-primary-600 hover:text-primary-500"
                     >
                       + 添加行
                     </button>
+                    <button
+                      onClick={() => setShowExportMenu(!showExportMenu)}
+                      className="text-primary-600 hover:text-primary-500"
+                    >
+                      导出 ▾
+                    </button>
+                    {showExportMenu && (
+                      <div className="absolute right-0 top-full mt-1 bg-white border border-paper-300 rounded shadow-lg z-50 min-w-32">
+                        <button
+                          onClick={() => handleExportSpreadsheet('pdf')}
+                          className="block w-full text-left px-4 py-2 hover:bg-paper-100 text-ink-700"
+                        >
+                          PDF
+                        </button>
+                        <button
+                          onClick={() => handleExportSpreadsheet('word')}
+                          className="block w-full text-left px-4 py-2 hover:bg-paper-100 text-ink-700"
+                        >
+                          Word
+                        </button>
+                        <button
+                          onClick={() => handleExportSpreadsheet('png')}
+                          className="block w-full text-left px-4 py-2 hover:bg-paper-100 text-ink-700"
+                        >
+                          PNG 图片
+                        </button>
+                        <button
+                          onClick={() => handleExportSpreadsheet('jpeg')}
+                          className="block w-full text-left px-4 py-2 hover:bg-paper-100 text-ink-700"
+                        >
+                          JPEG 图片
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
             ) : documentContent ? (
               <div className="h-full w-full overflow-y-auto" style={{ minWidth: '400px' }}>
-                <div className="bg-white rounded-lg border border-paper-300 p-6 mx-auto" style={{ maxWidth: '100%' }}>
-                  <h2 className="text-lg font-medium text-ink-800 mb-4">
-                    {currentDoc?.name}
-                  </h2>
-                  <div className="whitespace-pre-wrap text-ink-700 text-sm leading-relaxed break-words">
-                    {documentContent}
+                {currentDoc?.name.endsWith('.md') ? (
+                  // Markdown 编辑器
+                  <div className="h-full flex flex-col" data-color-mode="light">
+                    {/* 模式切换工具栏 */}
+                    <div className="flex items-center gap-1 px-2 py-1 bg-paper-100 border-b border-paper-300">
+                      <button
+                        onClick={() => setMdPreviewMode('edit')}
+                        className={`px-2 py-1 text-xs rounded ${mdPreviewMode === 'edit' ? 'bg-primary-500 text-white' : 'text-ink-600 hover:bg-paper-200'}`}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        onClick={() => setMdPreviewMode('live')}
+                        className={`px-2 py-1 text-xs rounded ${mdPreviewMode === 'live' ? 'bg-primary-500 text-white' : 'text-ink-600 hover:bg-paper-200'}`}
+                      >
+                        分栏
+                      </button>
+                      <button
+                        onClick={() => setMdPreviewMode('preview')}
+                        className={`px-2 py-1 text-xs rounded ${mdPreviewMode === 'preview' ? 'bg-primary-500 text-white' : 'text-ink-600 hover:bg-paper-200'}`}
+                      >
+                        预览
+                      </button>
+                    </div>
+                    <div className="flex-1">
+                      <MDEditor
+                        value={documentContent}
+                        onChange={(value) => {
+                          if (value !== undefined) {
+                            setDocumentContent(value)
+                            // 自动保存到后端
+                            if (currentDoc) {
+                              window.taskstack.document.update(currentDoc.id, { content: value })
+                            }
+                          }
+                        }}
+                        height="100%"
+                        preview={mdPreviewMode}
+                      />
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  // 普通文本显示
+                  <div className="bg-white rounded-lg border border-paper-300 p-6 mx-auto" style={{ maxWidth: '100%' }}>
+                    <h2 className="text-lg font-medium text-ink-800 mb-4">
+                      {currentDoc?.name}
+                    </h2>
+                    <div className="whitespace-pre-wrap text-ink-700 text-sm leading-relaxed break-words">
+                      {documentContent}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="text-center text-ink-400 py-16">
@@ -1254,7 +2593,68 @@ export function WorkspaceView() {
 
           {/* 输入框 */}
           <div className="px-3 py-2 border-t border-paper-300">
+            {/* 语音识别状态显示 */}
+            {(isRecording || isTranscribing) && (
+              <div className={`mb-2 p-2 ${isRecording ? 'bg-red-50 border-red-200' : 'bg-blue-50 border-blue-200'} border rounded text-xs`}>
+                <div className="flex items-center gap-2 mb-1">
+                  <div className={`w-2 h-2 ${isRecording ? 'bg-red-500' : 'bg-blue-500'} rounded-full animate-pulse`} />
+                  <span className={`${isRecording ? 'text-red-700' : 'text-blue-700'} font-medium`}>
+                    {isRecording ? '正在录音...' : '正在识别...'}
+                  </span>
+                  {isTranscribing && (
+                    <span className="text-blue-500 text-[10px]">(首次使用需下载模型)</span>
+                  )}
+                </div>
+                {voiceTranscript && (
+                  <div className="text-ink-700 mt-1">
+                    {voiceTranscript}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="flex gap-2">
+              {/* 文件上传按钮 */}
+              <button
+                onClick={handleFileAttach}
+                disabled={isProcessing || !currentProject}
+                className="p-1 text-ink-500 hover:text-primary-600 disabled:opacity-50"
+                title={!currentProject ? '请先选择项目' : '附加文件'}
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
+                </svg>
+              </button>
+
+              {/* 语音录入按钮 */}
+              <button
+                onClick={() => {
+                  console.log('[Button onClick] isRecording:', isRecording)
+                  if (isRecording) {
+                    console.log('[Button onClick] 调用 stopRecording')
+                    stopRecording()
+                  } else {
+                    console.log('[Button onClick] 调用 startRecording')
+                    startRecording()
+                  }
+                }}
+                disabled={isProcessing || !currentProject || isTranscribing}
+                className={`p-1 ${isRecording ? 'text-red-500 hover:text-red-600' : isTranscribing ? 'text-blue-500' : 'text-ink-500 hover:text-primary-600'} disabled:opacity-50`}
+                title={!currentProject ? '请先选择项目' : isTranscribing ? '正在识别...' : (isRecording ? '停止录音' : '语音输入 (本地 Whisper)')}
+              >
+                {isRecording ? (
+                  // 停止图标 (方形)
+                  <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 24 24">
+                    <rect x="6" y="6" width="12" height="12" rx="2" />
+                  </svg>
+                ) : (
+                  // 麦克风图标
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
+                  </svg>
+                )}
+              </button>
+
               <input
                 type="text"
                 value={input}

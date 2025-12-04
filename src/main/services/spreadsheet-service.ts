@@ -29,10 +29,22 @@ export interface SpreadsheetRow {
   [key: string]: any
 }
 
+// 合并单元格信息
+export interface MergedCell {
+  startRow: number
+  startCol: number
+  endRow: number
+  endCol: number
+}
+
 export interface Spreadsheet {
   id?: string // 表格ID（内部使用）
   columns: SpreadsheetColumn[]
   rows: SpreadsheetRow[]
+  mergeFirstColumn?: boolean // 是否合并第一列相同值的单元格
+  mergedCells?: MergedCell[] // 合并的单元格列表
+  frozenRows?: number // 冻结的行数
+  frozenCols?: number // 冻结的列数
   metadata?: {
     name?: string
     description?: string

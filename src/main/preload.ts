@@ -70,6 +70,8 @@ const fileAPI = {
   select: () => ipcRenderer.invoke('file:select'),
   parse: (filePath: string) => ipcRenderer.invoke('file:parse', filePath),
   upload: (filePath: string) => ipcRenderer.invoke('file:upload', filePath),
+  saveImage: (dataUrl: string, defaultName: string, format: 'png' | 'jpeg') =>
+    ipcRenderer.invoke('file:saveImage', dataUrl, defaultName, format),
 }
 
 // 工作空间 API
@@ -114,6 +116,21 @@ const workspaceAPI = {
     ipcRenderer.invoke('workspace:getConversationHistory'),
   deleteConversation: (conversationId: string) =>
     ipcRenderer.invoke('workspace:deleteConversation', conversationId),
+  // 列重排序
+  reorderColumns: (fromIndex: number, toIndex: number) =>
+    ipcRenderer.invoke('workspace:reorderColumns', fromIndex, toIndex),
+}
+
+// 导出 API
+const exportAPI = {
+  spreadsheetToPDF: (spreadsheet: any, title?: string) =>
+    ipcRenderer.invoke('export:spreadsheetToPDF', spreadsheet, title),
+  documentToPDF: (content: string, title?: string) =>
+    ipcRenderer.invoke('export:documentToPDF', content, title),
+  spreadsheetToWord: (spreadsheet: any, title?: string) =>
+    ipcRenderer.invoke('export:spreadsheetToWord', spreadsheet, title),
+  documentToWord: (content: string, title?: string) =>
+    ipcRenderer.invoke('export:documentToWord', content, title),
 }
 
 // 电子表格 API
@@ -152,6 +169,15 @@ const dataAPI = {
   openInFinder: () => ipcRenderer.invoke('data:openInFinder'),
 }
 
+// 语音识别 API (Whisper)
+const voiceAPI = {
+  // 语音转文字 - 接收音频数据返回转录文本
+  transcribe: (audioData: ArrayBuffer, language?: string) =>
+    ipcRenderer.invoke('voice:transcribe', audioData, language),
+  // 获取服务状态
+  status: () => ipcRenderer.invoke('voice:status'),
+}
+
 // 暴露到渲染进程
 contextBridge.exposeInMainWorld('taskstack', {
   ai: aiAPI,
@@ -161,10 +187,12 @@ contextBridge.exposeInMainWorld('taskstack', {
   document: documentAPI,
   file: fileAPI,
   workspace: workspaceAPI,
+  export: exportAPI,
   spreadsheet: spreadsheetAPI,
   python: pythonAPI,
   platform: platformAPI,
   data: dataAPI,
+  voice: voiceAPI,
 })
 
 // TypeScript 类型声明
@@ -178,10 +206,12 @@ declare global {
       document: typeof documentAPI
       file: typeof fileAPI
       workspace: typeof workspaceAPI
+      export: typeof exportAPI
       spreadsheet: typeof spreadsheetAPI
       python: typeof pythonAPI
       platform: typeof platformAPI
       data: typeof dataAPI
+      voice: typeof voiceAPI
     }
   }
 }

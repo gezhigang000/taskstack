@@ -100,3 +100,42 @@ body {
   box-shadow: 0 0 0 2px rgba(184, 122, 69, 0.2),
               0 0 20px rgba(184, 122, 69, 0.08);
 }
+
+/* MDEditor 全屏模式修复 - 确保工具栏可以点击 */
+.w-md-editor-fullscreen {
+  z-index: 9999 !important;
+}
+
+.w-md-editor-fullscreen .w-md-editor-toolbar {
+  -webkit-app-region: no-drag !important;
+  position: relative;
+  z-index: 10000;
+}
+
+.w-md-editor-fullscreen .w-md-editor-toolbar button,
+.w-md-editor-fullscreen .w-md-editor-toolbar ul,
+.w-md-editor-fullscreen .w-md-editor-toolbar li {
+  -webkit-app-region: no-drag !important;
+  pointer-events: auto !important;
+}
+
+/* 全屏模式下添加 ESC 提示 */
+.w-md-editor-fullscreen::before {
+  content: '按 ESC 或点击工具栏全屏按钮退出';
+  position: fixed;
+  top: 8px;
+  right: 60px;
+  background: rgba(0, 0, 0, 0.6);
+  color: white;
+  padding: 4px 12px;
+  border-radius: 4px;
+  font-size: 12px;
+  z-index: 10001;
+  pointer-events: none;
+  animation: fadeOut 3s ease-in-out forwards;
+}
+
+@keyframes fadeOut {
+  0%, 70% { opacity: 1; }
+  100% { opacity: 0; }
+}

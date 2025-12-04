@@ -7,7 +7,9 @@ import { ProjectService } from './services/project-service'
 import { WorkspaceAgent } from './services/workspace-agent'
 import { DocumentParser } from './services/document-parser'
 import { SpreadsheetService } from './services/spreadsheet-service'
+import { ExportService } from './services/export-service'
 import { getPythonBridge, closePythonBridge } from './services/python-bridge'
+import { WhisperService } from './services/whisper-service'
 
 let mainWindow: BrowserWindow | null = null
 let aiService: AIService | null = null
@@ -15,7 +17,9 @@ let projectService: ProjectService | null = null
 let workspaceAgent: WorkspaceAgent | null = null
 let documentParser: DocumentParser | null = null
 let spreadsheetService: SpreadsheetService | null = null
+let whisperService: WhisperService | null = null
 const configStore = new ConfigStore()
+const exportService = new ExportService()
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -31,6 +35,22 @@ function createWindow() {
       nodeIntegration: false,
     },
     backgroundColor: '#fdf8eb',
+  })
+
+  // 处理媒体权限请求（麦克风、摄像头等）
+  mainWindow.webContents.session.setPermissionRequestHandler((_webContents, permission, callback) => {
+    const allowedPermissions = ['media', 'microphone', 'audioCapture']
+    if (allowedPermissions.includes(permission)) {
+      callback(true) // 允许权限
+    } else {
+      callback(false)
+    }
+  })
+
+  // 处理权限检查
+  mainWindow.webContents.session.setPermissionCheckHandler((_webContents, permission) => {
+    const allowedPermissions = ['media', 'microphone', 'audioCapture']
+    return allowedPermissions.includes(permission)
   })
 
   if (process.env.NODE_ENV === 'development') {
@@ -56,6 +76,7 @@ async function initServices() {
   workspaceAgent = new WorkspaceAgent(aiService, projectService)
   documentParser = new DocumentParser()
   spreadsheetService = new SpreadsheetService()
+  whisperService = new WhisperService()
 }
 
 function reinitAIService() {
@@ -452,6 +473,154 @@ ipcMain.handle('data:openInFinder', async () => {
   const dataDir = projectService.getDataDir()
   const { shell } = require('electron')
   shell.openPath(dataDir)
+})
+
+// ============ IPC 处理器 - 导出功能 ============
+
+ipcMain.handle('export:spreadsheetToPDF', async (_event, spreadsheet, title) => {
+  const result = await dialog.showSaveDialog(mainWindow!, {
+    defaultPath: `${title || spreadsheet.metadata?.name || 'spreadsheet'}.pdf`,
+    filters: [{ name: 'PDF', extensions: ['pdf'] }],
+  })
+
+  if (result.canceled || !result.filePath) return null
+
+  try {
+    await exportService.exportSpreadsheetToPDF(spreadsheet, result.filePath)
+    return result.filePath
+  } catch (error: any) {
+    console.error('导出 PDF 失败:', error)
+    throw new Error(`导出 PDF 失败: ${error.message}`)
+  }
+})
+
+ipcMain.handle('export:documentToPDF', async (_event, content, title) => {
+  const result = await dialog.showSaveDialog(mainWindow!, {
+    defaultPath: `${title || 'document'}.pdf`,
+    filters: [{ name: 'PDF', extensions: ['pdf'] }],
+  })
+
+  if (result.canceled || !result.filePath) return null
+
+  try {
+    await exportService.exportDocumentToPDF(content, result.filePath, title)
+    return result.filePath
+  } catch (error: any) {
+    console.error('导出 PDF 失败:', error)
+    throw new Error(`导出 PDF 失败: ${error.message}`)
+  }
+})
+
+ipcMain.handle('export:spreadsheetToWord', async (_event, spreadsheet, title) => {
+  const result = await dialog.showSaveDialog(mainWindow!, {
+    defaultPath: `${title || spreadsheet.metadata?.name || 'spreadsheet'}.docx`,
+    filters: [{ name: 'Word', extensions: ['docx'] }],
+  })
+
+  if (result.canceled || !result.filePath) return null
+
+  try {
+    await exportService.exportSpreadsheetToWord(spreadsheet, result.filePath)
+    return result.filePath
+  } catch (error: any) {
+    console.error('导出 Word 失败:', error)
+    throw new Error(`导出 Word 失败: ${error.message}`)
+  }
+})
+
+ipcMain.handle('export:documentToWord', async (_event, content, title) => {
+  const result = await dialog.showSaveDialog(mainWindow!, {
+    defaultPath: `${title || 'document'}.docx`,
+    filters: [{ name: 'Word', extensions: ['docx'] }],
+  })
+
+  if (result.canceled || !result.filePath) return null
+
+  try {
+    await exportService.exportDocumentToWord(content, result.filePath, title)
+    return result.filePath
+  } catch (error: any) {
+    console.error('导出 Word 失败:', error)
+    throw new Error(`导出 Word 失败: ${error.message}`)
+  }
+})
+
+ipcMain.handle('file:saveImage', async (_event, dataUrl, defaultName, format) => {
+  const result = await dialog.showSaveDialog(mainWindow!, {
+    defaultPath: `${defaultName}.${format}`,
+    filters: [
+      { name: 'PNG Image', extensions: ['png'] },
+      { name: 'JPEG Image', extensions: ['jpg', 'jpeg'] },
+    ],
+  })
+
+  if (result.canceled || !result.filePath) return null
+
+  try {
+    await exportService.saveImageFromDataURL(dataUrl, result.filePath)
+    return result.filePath
+  } catch (error: any) {
+    console.error('保存图片失败:', error)
+    throw new Error(`保存图片失败: ${error.message}`)
+  }
+})
+
+// ============ IPC 处理器 - 工作空间列操作 ============
+
+ipcMain.handle('workspace:reorderColumns', async (_event, fromIndex, toIndex) => {
+  if (!workspaceAgent) throw new Error('Workspace agent not initialized')
+  try {
+    return await workspaceAgent.reorderColumns(fromIndex, toIndex)
+  } catch (error: any) {
+    console.error('列重排序失败:', error)
+    throw new Error(`列重排序失败: ${error.message}`)
+  }
+})
+
+// ============ IPC 处理器 - 语音识别 (Whisper) ============
+
+// 语音识别 - 将音频文件转换为文本
+ipcMain.handle('voice:transcribe', async (_event, audioData: ArrayBuffer, language?: string) => {
+  if (!whisperService) throw new Error('Whisper service not initialized')
+  if (!projectService) throw new Error('Project service not initialized')
+
+  try {
+    // 将音频数据保存为临时文件
+    const tempDir = path.join(projectService.getDataDir(), 'temp')
+    await fs.mkdir(tempDir, { recursive: true })
+
+    const tempFilePath = path.join(tempDir, `recording-${Date.now()}.wav`)
+    await fs.writeFile(tempFilePath, Buffer.from(audioData))
+
+    console.log('[voice:transcribe] 临时音频文件已保存:', tempFilePath)
+
+    // 执行语音识别
+    const text = await whisperService.transcribe(tempFilePath, language)
+
+    // 清理临时文件
+    try {
+      await fs.unlink(tempFilePath)
+    } catch {
+      // 忽略清理失败
+    }
+
+    return { text }
+  } catch (error: any) {
+    console.error('[voice:transcribe] 语音识别失败:', error)
+    throw new Error(`语音识别失败: ${error.message}`)
+  }
+})
+
+// 获取 Whisper 服务状态
+ipcMain.handle('voice:status', async () => {
+  if (!whisperService) {
+    return {
+      initialized: false,
+      modelCached: false,
+      cacheDir: '',
+    }
+  }
+  return whisperService.getStatus()
 })
 
 // ============ 应用生命周期 ============
