@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, clipboard, Menu } from 'electron'
 import path from 'path'
 import fs from 'fs/promises'
 import { AIService } from './services/ai-service'
@@ -63,6 +63,95 @@ function createWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null
   })
+}
+
+// 创建应用菜单
+function createMenu() {
+  const isMac = process.platform === 'darwin'
+
+  const template: any[] = [
+    // macOS 应用菜单
+    ...(isMac
+      ? [
+          {
+            label: app.name,
+            submenu: [
+              { role: 'about' },
+              { type: 'separator' },
+              { role: 'services' },
+              { type: 'separator' },
+              { role: 'hide' },
+              { role: 'hideOthers' },
+              { role: 'unhide' },
+              { type: 'separator' },
+              { role: 'quit' },
+            ],
+          },
+        ]
+      : []),
+    // 编辑菜单
+    {
+      label: '编辑',
+      submenu: [
+        { role: 'undo', label: '撤销', accelerator: undefined },
+        { role: 'redo', label: '重做', accelerator: undefined },
+        { type: 'separator' },
+        { role: 'cut', label: '剪切', registerAccelerator: false },
+        { role: 'copy', label: '复制', registerAccelerator: false },
+        { role: 'paste', label: '粘贴', registerAccelerator: false },
+        ...(isMac
+          ? [
+              { role: 'pasteAndMatchStyle', label: '粘贴并匹配样式', registerAccelerator: false },
+              { role: 'delete', label: '删除' },
+              { role: 'selectAll', label: '全选' },
+              { type: 'separator' },
+              {
+                label: '语音',
+                submenu: [{ role: 'startSpeaking', label: '开始朗读' }, { role: 'stopSpeaking', label: '停止朗读' }],
+              },
+            ]
+          : [
+              { role: 'delete', label: '删除' },
+              { type: 'separator' },
+              { role: 'selectAll', label: '全选' },
+            ]),
+      ],
+    },
+    // 视图菜单
+    {
+      label: '视图',
+      submenu: [
+        { role: 'reload', label: '重新加载' },
+        { role: 'forceReload', label: '强制重新加载' },
+        { role: 'toggleDevTools', label: '切换开发者工具' },
+        { type: 'separator' },
+        { role: 'resetZoom', label: '实际大小' },
+        { role: 'zoomIn', label: '放大' },
+        { role: 'zoomOut', label: '缩小' },
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: '切换全屏' },
+      ],
+    },
+    // 窗口菜单
+    {
+      label: '窗口',
+      submenu: [
+        { role: 'minimize', label: '最小化' },
+        { role: 'zoom', label: '缩放' },
+        ...(isMac
+          ? [
+              { type: 'separator' },
+              { role: 'front', label: '全部置于顶层' },
+              { type: 'separator' },
+              { role: 'window', label: '窗口' },
+            ]
+          : [{ role: 'close', label: '关闭' }]),
+      ],
+    },
+  ]
+
+  const menu = Menu.buildFromTemplate(template)
+  Menu.setApplicationMenu(menu)
 }
 
 // 初始化服务
@@ -623,10 +712,34 @@ ipcMain.handle('voice:status', async () => {
   return whisperService.getStatus()
 })
 
+// ============ 剪贴板 API ============
+
+// 写入文本到剪贴板
+ipcMain.handle('clipboard:writeText', async (_event, text: string) => {
+  try {
+    clipboard.writeText(text)
+    return { success: true }
+  } catch (error: any) {
+    console.error('剪贴板写入失败:', error)
+    throw new Error(`剪贴板写入失败: ${error.message}`)
+  }
+})
+
+// 从剪贴板读取文本
+ipcMain.handle('clipboard:readText', async () => {
+  try {
+    return clipboard.readText()
+  } catch (error: any) {
+    console.error('剪贴板读取失败:', error)
+    throw new Error(`剪贴板读取失败: ${error.message}`)
+  }
+})
+
 // ============ 应用生命周期 ============
 
 app.whenReady().then(async () => {
   await initServices()
+  createMenu()
   createWindow()
 
   app.on('activate', () => {

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { toPng, toJpeg } from 'html-to-image'
 import MDEditor from '@uiw/react-md-editor'
 import '@uiw/react-md-editor/markdown-editor.css'
@@ -614,7 +614,7 @@ export function WorkspaceView() {
   }
 
   // 复制选中的单元格
-  const handleCopy = () => {
+  const handleCopy = async () => {
     if (!selection || !spreadsheet) return
     const norm = getNormalizedSelection(selection)
     const data: any[][] = []
@@ -630,7 +630,11 @@ export function WorkspaceView() {
 
     // 也复制到系统剪贴板（纯文本格式，Tab 分隔）
     const text = data.map(row => row.join('\t')).join('\n')
-    navigator.clipboard.writeText(text).catch(console.error)
+    try {
+      await window.taskstack.clipboard.writeText(text)
+    } catch (error) {
+      console.error('复制失败:', error)
+    }
   }
 
   // 粘贴
@@ -649,7 +653,7 @@ export function WorkspaceView() {
       pasteData = clipboard.data
     } else {
       try {
-        const text = await navigator.clipboard.readText()
+        const text = await window.taskstack.clipboard.readText()
         pasteData = text.split('\n').map(row => row.split('\t'))
       } catch {
         return
@@ -811,11 +815,15 @@ export function WorkspaceView() {
       if (editingCell) return // 编辑状态不处理
 
       if ((e.metaKey || e.ctrlKey) && e.key === 'c') {
-        e.preventDefault()
-        handleCopy()
+        if (selection) {
+          e.preventDefault()
+          handleCopy()
+        }
       } else if ((e.metaKey || e.ctrlKey) && e.key === 'v') {
-        e.preventDefault()
-        handlePaste()
+        if (selection) {
+          e.preventDefault()
+          handlePaste()
+        }
       } else if ((e.metaKey || e.ctrlKey) && e.key === 'z') {
         e.preventDefault()
         if (e.shiftKey) {
@@ -1634,7 +1642,7 @@ export function WorkspaceView() {
   // 复制文档名称到剪贴板
   const copyDocName = async (doc: Document) => {
     try {
-      await navigator.clipboard.writeText(doc.name)
+      await window.taskstack.clipboard.writeText(doc.name)
     } catch (error) {
       console.error('复制失败:', error)
     }
@@ -2072,31 +2080,33 @@ export function WorkspaceView() {
                 <button className="px-2 py-1 rounded hover:bg-paper-300">
                   ❄ 冻结 ▾
                 </button>
-                <div className="absolute left-0 top-full mt-1 bg-white border border-paper-300 rounded shadow-lg z-50 min-w-32 hidden group-hover:block">
-                  <button
-                    onClick={() => handleFreeze(1, 0)}
-                    className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
-                  >
-                    冻结首行
-                  </button>
-                  <button
-                    onClick={() => handleFreeze(0, 1)}
-                    className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
-                  >
-                    冻结首列
-                  </button>
-                  <button
-                    onClick={() => handleFreeze(1, 1)}
-                    className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
-                  >
-                    冻结首行首列
-                  </button>
-                  <button
-                    onClick={() => handleFreeze(0, 0)}
-                    className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
-                  >
-                    取消冻结
-                  </button>
+                <div className="absolute left-0 top-full pt-1 hidden group-hover:block z-50">
+                  <div className="bg-white border border-paper-300 rounded shadow-lg min-w-32">
+                    <button
+                      onClick={() => handleFreeze(1, 0)}
+                      className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
+                    >
+                      冻结首行
+                    </button>
+                    <button
+                      onClick={() => handleFreeze(0, 1)}
+                      className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
+                    >
+                      冻结首列
+                    </button>
+                    <button
+                      onClick={() => handleFreeze(1, 1)}
+                      className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
+                    >
+                      冻结首行首列
+                    </button>
+                    <button
+                      onClick={() => handleFreeze(0, 0)}
+                      className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
+                    >
+                      取消冻结
+                    </button>
+                  </div>
                 </div>
               </div>
               <div className="w-px h-4 bg-paper-400 mx-1" />
@@ -2128,8 +2138,8 @@ export function WorkspaceView() {
             {spreadsheet ? (
               <div ref={spreadsheetRef} className="text-xs select-none" style={{ width: 'fit-content', minWidth: '100%' }}>
                 {/* 表头 */}
-                <div className="flex bg-paper-400 rounded-t sticky top-0 z-10" style={{ width: 'max-content', minWidth: '100%' }}>
-                  <div className="flex-shrink-0 w-10 px-2 py-2 font-medium text-ink-500 text-center border-r border-paper-500">
+                <div className="flex bg-paper-400 rounded-t sticky top-0 z-20" style={{ width: 'max-content', minWidth: '100%' }}>
+                  <div className="flex-shrink-0 w-10 px-2 py-2 font-medium text-ink-500 text-center border-r border-paper-500 sticky left-0 z-30 bg-paper-400">
                     #
                   </div>
                   {spreadsheet.columns.map((col, colIndex) => {
@@ -2144,6 +2154,15 @@ export function WorkspaceView() {
                     const isDragging = draggingColumn?.key === col.key
                     const isDropTarget = dropTargetIndex === colIndex
 
+                    // 计算冻结列的左偏移量
+                    const isFrozen = colIndex < (spreadsheet.frozenCols || 0)
+                    let leftOffset = 40 // 行号列宽度
+                    if (isFrozen) {
+                      for (let i = 0; i < colIndex; i++) {
+                        leftOffset += columnWidths[spreadsheet.columns[i].key] || 128
+                      }
+                    }
+
                     return (
                       <div
                         key={col.key}
@@ -2152,8 +2171,12 @@ export function WorkspaceView() {
                         onDragOver={(e) => handleColumnDragOver(e, colIndex)}
                         onDrop={(e) => handleColumnDrop(e, colIndex)}
                         onDragEnd={handleColumnDragEnd}
-                        className={`flex-shrink-0 px-2 py-2 font-medium text-ink-700 border-r border-paper-500 last:border-r-0 cursor-move hover:bg-paper-500 select-none relative ${isDragging ? 'opacity-50' : ''} ${isDropTarget ? 'bg-primary-100' : ''}`}
-                        style={{ width: `${colWidth}px`, minWidth: `${colWidth}px` }}
+                        className={`flex-shrink-0 px-2 py-2 font-medium text-ink-700 border-r border-paper-500 last:border-r-0 cursor-move hover:bg-paper-500 select-none relative ${isDragging ? 'opacity-50' : ''} ${isDropTarget ? 'bg-primary-100' : ''} ${isFrozen ? 'sticky z-30 bg-paper-400' : ''}`}
+                        style={{
+                          width: `${colWidth}px`,
+                          minWidth: `${colWidth}px`,
+                          ...(isFrozen ? { left: `${leftOffset}px` } : {})
+                        }}
                         title={`${col.name}${formatType !== 'general' ? ` (${formatType})` : ''} - 拖拽移动，拖拽边缘调整宽度，双击自适应，点击排序`}
                         onContextMenu={(e) => handleColumnContextMenu(e, col.key, col.name)}
                       >
@@ -2224,17 +2247,23 @@ export function WorkspaceView() {
                                  mergeInfo[rowIndex + 1]?.isGroupStart)
                               : true
 
+                            // 判断是否为冻结行
+                            const isFrozenRow = rowIndex < (spreadsheet.frozenRows || 0)
+
                             return (
                               <div
                                 key={rowIndex}
                                 className={`flex hover:bg-paper-100 group ${
                                   isGroupEnd ? 'border-b border-paper-400' : 'border-b border-paper-200'
-                                }`}
-                                style={{ height: `${rowHeight}px` }}
+                                } ${isFrozenRow ? 'sticky z-10 bg-white' : ''}`}
+                                style={{
+                                  height: `${rowHeight}px`,
+                                  ...(isFrozenRow ? { top: `${40 + rowIndex * rowHeight}px` } : {})
+                                }}
                               >
                                 {/* 行号 - 点击选择整行 */}
                                 <div
-                                  className="flex-shrink-0 w-10 px-2 py-1.5 text-ink-400 text-center border-r border-paper-300 bg-paper-100 cursor-pointer hover:bg-paper-200"
+                                  className="flex-shrink-0 w-10 px-2 py-1.5 text-ink-400 text-center border-r border-paper-300 bg-paper-100 cursor-pointer hover:bg-paper-200 sticky left-0 z-20"
                                   onClick={(e) => handleRowSelect(rowIndex, e)}
                                 >
                                   {rowIndex + 1}
@@ -2248,6 +2277,15 @@ export function WorkspaceView() {
                                   const isFormula = formattedCell?.isFormula || (typeof rawValue === 'string' && rawValue.startsWith('='))
                                   const hasError = formattedCell?.error
                                   const colWidth = columnWidths[col.key] || 128
+
+                                  // 计算冻结列的左偏移量
+                                  const isFrozenCol = colIndex < (spreadsheet.frozenCols || 0)
+                                  let leftOffset = 40 // 行号列宽度
+                                  if (isFrozenCol) {
+                                    for (let i = 0; i < colIndex; i++) {
+                                      leftOffset += columnWidths[spreadsheet.columns[i].key] || 128
+                                    }
+                                  }
 
                                   // 第一列特殊处理（合并显示）
                                   const isFirstColumn = colIndex === 0 && mergeInfo
@@ -2265,10 +2303,11 @@ export function WorkspaceView() {
                                     return (
                                       <div
                                         key={col.key}
-                                        className="flex-shrink-0 border-r border-paper-300 last:border-r-0"
+                                        className={`flex-shrink-0 border-r border-paper-300 last:border-r-0 ${isFrozenCol ? 'sticky z-20 bg-white' : ''}`}
                                         style={{
                                           width: `${colWidth}px`,
                                           minWidth: `${colWidth}px`,
+                                          ...(isFrozenCol ? { left: `${leftOffset}px` } : {})
                                         }}
                                       />
                                     )
@@ -2281,10 +2320,11 @@ export function WorkspaceView() {
                                         isFirstColumn && !isGroupEnd ? 'border-b-0' : ''
                                       } ${isFirstColumn && rowSpan > 1 ? 'bg-paper-50' : ''} ${
                                         isSelected ? 'bg-primary-100 ring-1 ring-primary-400 ring-inset' : ''
-                                      }`}
+                                      } ${isFrozenCol ? 'sticky z-20 bg-white' : ''}`}
                                       style={{
                                         width: `${colWidth}px`,
                                         minWidth: `${colWidth}px`,
+                                        ...(isFrozenCol ? { left: `${leftOffset}px` } : {})
                                       }}
                                       onMouseDown={(e) => handleCellMouseDown(e, rowIndex, colIndex)}
                                       onMouseEnter={() => handleCellMouseEnter(rowIndex, colIndex)}

@@ -178,6 +178,12 @@ const voiceAPI = {
   status: () => ipcRenderer.invoke('voice:status'),
 }
 
+// 剪贴板 API
+const clipboardAPI = {
+  writeText: (text: string) => ipcRenderer.invoke('clipboard:writeText', text),
+  readText: () => ipcRenderer.invoke('clipboard:readText'),
+}
+
 // 暴露到渲染进程
 contextBridge.exposeInMainWorld('taskstack', {
   ai: aiAPI,
@@ -193,6 +199,7 @@ contextBridge.exposeInMainWorld('taskstack', {
   platform: platformAPI,
   data: dataAPI,
   voice: voiceAPI,
+  clipboard: clipboardAPI,
 })
 
 // TypeScript 类型声明
@@ -212,6 +219,7 @@ declare global {
       platform: typeof platformAPI
       data: typeof dataAPI
       voice: typeof voiceAPI
+      clipboard: typeof clipboardAPI
     }
   }
 }
