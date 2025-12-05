@@ -1720,6 +1720,10 @@ export function WorkspaceView() {
             onChange={e => {
               const p = projects.find(p => p.id === e.target.value)
               setCurrentProject(p || null)
+
+              // 切换项目时清空对话状态，防止显示错误的对话历史
+              setCurrentConversationId(null)
+              setMessages([])
             }}
             className="w-full bg-paper-200 border border-paper-500 rounded px-2 py-1 text-xs text-ink-800"
           >
