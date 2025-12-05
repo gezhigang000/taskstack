@@ -211,6 +211,16 @@ const toolsAPI = {
     ipcRenderer.invoke('tools:execute', toolId, params),
 }
 
+// 第三方集成 API
+const integrationsAPI = {
+  list: () => ipcRenderer.invoke('integrations:list'),
+  save: (integrations: any[]) => ipcRenderer.invoke('integrations:save', integrations),
+  get: (id: string) => ipcRenderer.invoke('integrations:get', id),
+  testConnection: (id: string) => ipcRenderer.invoke('integrations:testConnection', id),
+  sendDingTalkMessage: (params: { userName: string; content: string; title?: string }) =>
+    ipcRenderer.invoke('integrations:sendDingTalkMessage', params),
+}
+
 // 暴露到渲染进程
 contextBridge.exposeInMainWorld('taskstack', {
   ai: aiAPI,
@@ -229,6 +239,7 @@ contextBridge.exposeInMainWorld('taskstack', {
   clipboard: clipboardAPI,
   credentials: credentialsAPI,
   tools: toolsAPI,
+  integrations: integrationsAPI,
 })
 
 // TypeScript 类型声明
@@ -251,6 +262,7 @@ declare global {
       clipboard: typeof clipboardAPI
       credentials: typeof credentialsAPI
       tools: typeof toolsAPI
+      integrations: typeof integrationsAPI
     }
   }
 }

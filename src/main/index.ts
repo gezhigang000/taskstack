@@ -12,6 +12,7 @@ import { getPythonBridge, closePythonBridge } from './services/python-bridge'
 import { WhisperService } from './services/whisper-service'
 import { CredentialManager } from './services/credential-manager'
 import { ToolManager } from './services/tool-manager'
+import { IntegrationManager } from './services/integration-manager'
 
 let mainWindow: BrowserWindow | null = null
 let aiService: AIService | null = null
@@ -24,6 +25,7 @@ const configStore = new ConfigStore()
 const exportService = new ExportService()
 const credentialManager = new CredentialManager()
 const toolManager = new ToolManager()
+const integrationManager = new IntegrationManager()
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -694,6 +696,69 @@ ipcMain.handle('tools:execute', async (_event, toolId, params) => {
     return result
   } catch (error: any) {
     console.error('执行工具失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+// ============ IPC 处理器 - 第三方集成 ============
+
+ipcMain.handle('integrations:list', async () => {
+  try {
+    return integrationManager.listIntegrations()
+  } catch (error: any) {
+    console.error('获取集成列表失败:', error)
+    return []
+  }
+})
+
+ipcMain.handle('integrations:save', async (_event, integrations) => {
+  try {
+    integrationManager.saveIntegrations(integrations)
+    return { success: true }
+  } catch (error: any) {
+    console.error('保存集成配置失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('integrations:get', async (_event, id) => {
+  try {
+    return integrationManager.getIntegration(id)
+  } catch (error: any) {
+    console.error('获取集成失败:', error)
+    return null
+  }
+})
+
+ipcMain.handle('integrations:testConnection', async (_event, id) => {
+  try {
+    const integration = integrationManager.getIntegration(id)
+    if (!integration) {
+      return { success: false, error: '集成不存在' }
+    }
+
+    switch (integration.platform) {
+      case 'dingtalk':
+        return await integrationManager.testDingTalkConnection(id)
+      default:
+        return { success: false, error: '该平台暂不支持连接测试' }
+    }
+  } catch (error: any) {
+    console.error('测试连接失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('integrations:sendDingTalkMessage', async (_event, params) => {
+  try {
+    const integration = integrationManager.getIntegrationByPlatform('dingtalk')
+    if (!integration) {
+      return { success: false, error: '未配置钉钉集成' }
+    }
+
+    return await integrationManager.sendDingTalkMessageByName(integration.id, params)
+  } catch (error: any) {
+    console.error('发送钉钉消息失败:', error)
     return { success: false, error: error.message }
   }
 })

@@ -5,6 +5,7 @@ import { DocumentParser, ParsedDocument } from './document-parser'
 import { PythonBridge, getPythonBridge } from './python-bridge'
 import { ToolManager } from './tool-manager'
 import { CredentialManager } from './credential-manager'
+import { IntegrationManager } from './integration-manager'
 // FormulaEngine 在 spreadsheetService 中使用
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import fs from 'fs/promises'
@@ -53,13 +54,15 @@ export class WorkspaceAgent {
   private pythonBridge: PythonBridge | null = null
   private toolManager: ToolManager
   private credentialManager: CredentialManager
+  private integrationManager: IntegrationManager
   private context: WorkspaceContext
 
   constructor(
     aiService: AIService,
     projectService: ProjectService,
     toolManager?: ToolManager,
-    credentialManager?: CredentialManager
+    credentialManager?: CredentialManager,
+    integrationManager?: IntegrationManager
   ) {
     this.aiService = aiService
     this.projectService = projectService
@@ -67,6 +70,7 @@ export class WorkspaceAgent {
     this.documentParser = new DocumentParser()
     this.toolManager = toolManager || new ToolManager()
     this.credentialManager = credentialManager || new CredentialManager()
+    this.integrationManager = integrationManager || new IntegrationManager()
     this.context = {
       uploadedFiles: new Map(),
       conversationHistory: [],
@@ -377,6 +381,10 @@ ${pythonEnabled ? '5. 使用 Python/pandas 进行高级数据分析\n6. 执行�
 - use_tool: 调用已配置的外部工具 { "name": "工具名称", "params": { "参数名": "参数值" } }
   说明: 调用用户预先配置的 HTTP 接口或数据连接器获取外部数据
 ${this.toolManager.generateToolsPrompt()}
+${this.integrationManager.generateIntegrationsPrompt()}
+### 消息发送操作（第三方集成）
+- send_dingtalk: 通过钉钉发送工作通知消息 { "recipient": "收件人姓名", "content": "消息内容", "title": "标题(可选)" }
+  说明: 向指定钉钉用户发送工作通知，recipient 填写用户姓名，系统会自动搜索匹配
 
 ### 跨项目数据访问（用于分析和报告生成）
 你可以访问当前项目和其他项目的文档、表格数据，用于数据分析和报告生成。
@@ -747,6 +755,15 @@ ${pythonEnabled ? `
           action.result = await this.actionUseTool({
             name: p.name as string,
             params: p.params as Record<string, any>,
+          })
+          break
+
+        // 第三方集成消息发送
+        case 'send_dingtalk':
+          action.result = await this.actionSendDingTalk({
+            recipient: p.recipient as string,
+            content: p.content as string,
+            title: p.title as string | undefined,
           })
           break
 
@@ -2049,6 +2066,48 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       success: true,
       data: result.data,
       executionTime: result.executionTime,
+    }
+  }
+
+  /**
+   * 发送钉钉消息
+   */
+  private async actionSendDingTalk(params: {
+    recipient: string
+    content: string
+    title?: string
+  }) {
+    // 获取启用的钉钉集成
+    const integration = this.integrationManager.getIntegrationByPlatform('dingtalk')
+    if (!integration) {
+      throw new Error('未配置钉钉集成，请在设置中添加钉钉集成配置')
+    }
+
+    // 通过用户名发送消息
+    const result = await this.integrationManager.sendDingTalkMessageByName(
+      integration.id,
+      {
+        userName: params.recipient,
+        content: params.content,
+        title: params.title,
+        messageType: 'text',
+      }
+    )
+
+    if (!result.success) {
+      if (result.matchedUsers && result.matchedUsers.length > 0) {
+        throw new Error(
+          `找到多个匹配用户: ${result.matchedUsers.map(u => u.name).join(', ')}，请提供更精确的用户名`
+        )
+      }
+      throw new Error(result.error || '发送钉钉消息失败')
+    }
+
+    return {
+      success: true,
+      recipient: params.recipient,
+      taskId: result.taskId,
+      message: `消息已成功发送给 ${params.recipient}`,
     }
   }
 

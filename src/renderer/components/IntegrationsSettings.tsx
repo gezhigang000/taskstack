@@ -184,22 +184,29 @@ export function IntegrationsSettings() {
   const [selectedPlatform, setSelectedPlatform] = useState<PlatformType | null>(null)
   const [formData, setFormData] = useState<Partial<Integration>>({})
 
-  // 从 localStorage 加载集成配置
+  // 从主进程加载集成配置
   useEffect(() => {
-    const saved = localStorage.getItem('taskstack_integrations')
-    if (saved) {
+    const loadIntegrations = async () => {
       try {
-        setIntegrations(JSON.parse(saved))
+        const saved = await window.taskstack.integrations.list()
+        if (saved && Array.isArray(saved)) {
+          setIntegrations(saved)
+        }
       } catch (e) {
         console.error('Failed to load integrations:', e)
       }
     }
+    loadIntegrations()
   }, [])
 
-  // 保存到 localStorage
-  const saveIntegrations = (newIntegrations: Integration[]) => {
+  // 保存到主进程
+  const saveIntegrations = async (newIntegrations: Integration[]) => {
     setIntegrations(newIntegrations)
-    localStorage.setItem('taskstack_integrations', JSON.stringify(newIntegrations))
+    try {
+      await window.taskstack.integrations.save(newIntegrations)
+    } catch (e) {
+      console.error('Failed to save integrations:', e)
+    }
   }
 
   // 获取平台信息
@@ -279,12 +286,30 @@ export function IntegrationsSettings() {
 
   // 测试连接
   const handleTestConnection = async (id: string) => {
-    // 模拟测试连接
-    saveIntegrations(
-      integrations.map(i =>
-        i.id === id ? { ...i, status: 'connected', connectedAt: new Date().toISOString() } : i
+    try {
+      const result = await window.taskstack.integrations.testConnection(id)
+      if (result.success) {
+        saveIntegrations(
+          integrations.map(i =>
+            i.id === id ? { ...i, status: 'connected', connectedAt: new Date().toISOString() } : i
+          )
+        )
+      } else {
+        saveIntegrations(
+          integrations.map(i =>
+            i.id === id ? { ...i, status: 'error' } : i
+          )
+        )
+        console.error('连接测试失败:', result.error)
+      }
+    } catch (e) {
+      console.error('连接测试失败:', e)
+      saveIntegrations(
+        integrations.map(i =>
+          i.id === id ? { ...i, status: 'error' } : i
+        )
       )
-    )
+    }
   }
 
   // 获取状态样式
