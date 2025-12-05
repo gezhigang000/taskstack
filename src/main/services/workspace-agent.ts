@@ -9,10 +9,34 @@ import { IntegrationManager } from './integration-manager'
 // FormulaEngine 在 spreadsheetService 中使用
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import fs from 'fs/promises'
+import fsSync from 'fs'
 import crypto from 'crypto'
+import path from 'path'
+import { app } from 'electron'
 
 function uuidv4(): string {
   return crypto.randomUUID()
+}
+
+/**
+ * 写入日志到文件
+ */
+function writeDebugLog(message: string, data?: unknown): void {
+  try {
+    const logDir = path.join(app.getPath('userData'), 'logs')
+    // 确保目录存在
+    if (!fsSync.existsSync(logDir)) {
+      fsSync.mkdirSync(logDir, { recursive: true })
+    }
+
+    const logFile = path.join(logDir, 'feishu-debug.log')
+    const timestamp = new Date().toISOString()
+    const logEntry = `[${timestamp}] ${message}\n${data ? JSON.stringify(data, null, 2) : ''}\n---\n`
+
+    fsSync.appendFileSync(logFile, logEntry, 'utf-8')
+  } catch (e) {
+    console.error('Failed to write debug log:', e)
+  }
 }
 
 export interface WorkspaceContext {
@@ -2213,10 +2237,12 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
         }),
         msg_type: 'text',
       }
-      console.log('[DEBUG] 飞书消息发送请求:', {
+      writeDebugLog('飞书消息发送请求', {
         url: 'https://open.feishu.cn/open-apis/im/v1/messages',
         payload: messagePayload,
+        tokenPrefix: token.substring(0, 20),
       })
+      console.log('[DEBUG] 飞书消息发送请求已记录到日志')
 
       const messageResponse = await fetch('https://open.feishu.cn/open-apis/im/v1/messages', {
         method: 'POST',
@@ -2229,19 +2255,25 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       })
 
       const responseText = await messageResponse.text()
-      console.log('[DEBUG] 飞书消息发送响应:', {
+      writeDebugLog('飞书消息发送响应', {
         status: messageResponse.status,
         headers: Object.fromEntries(messageResponse.headers.entries()),
         text: responseText,
+        textLength: responseText.length,
+        textEncoding: responseText.substring(0, 20),
       })
+
+      console.log('[DEBUG] 飞书消息发送响应状态:', messageResponse.status)
 
       let messageData: any
       try {
         messageData = JSON.parse(responseText)
       } catch (e) {
-        console.error('[DEBUG] 飞书API响应解析失败:', {
+        writeDebugLog('飞书API响应解析失败', {
           responseText,
           error: (e as any).message,
+          responseLength: responseText.length,
+          firstChars: responseText.substring(0, 100),
         })
         throw new Error(`飞书API响应解析失败: ${responseText}`)
       }
