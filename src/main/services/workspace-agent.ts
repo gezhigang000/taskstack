@@ -2157,7 +2157,15 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
           app_secret: appSecret,
         }),
       })
-      const tokenData = (await tokenResponse.json()) as any
+
+      const tokenText = await tokenResponse.text()
+      let tokenData: any
+      try {
+        tokenData = JSON.parse(tokenText)
+      } catch (e) {
+        throw new Error(`飞书认证响应解析失败: ${tokenText}`)
+      }
+
       if (tokenData.code !== 0) {
         throw new Error(`飞书认证失败: ${tokenData.msg}`)
       }
@@ -2176,7 +2184,15 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
           page_size: 10,
         }),
       })
-      const searchData = (await searchResponse.json()) as any
+
+      const searchText = await searchResponse.text()
+      let searchData: any
+      try {
+        searchData = JSON.parse(searchText)
+      } catch (e) {
+        throw new Error(`飞书搜索响应解析失败: ${searchText}`)
+      }
+
       if (searchData.code !== 0 || !searchData.data?.items || searchData.data.items.length === 0) {
         throw new Error(`未找到飞书用户: ${params.recipient}`)
       }
@@ -2200,7 +2216,15 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
           msg_type: 'text',
         }),
       })
-      const messageData = (await messageResponse.json()) as any
+
+      const responseText = await messageResponse.text()
+      let messageData: any
+      try {
+        messageData = JSON.parse(responseText)
+      } catch (e) {
+        throw new Error(`飞书API响应解析失败: ${responseText}`)
+      }
+
       if (messageData.code !== 0) {
         throw new Error(`发送飞书消息失败: ${messageData.msg}`)
       }
@@ -2237,7 +2261,15 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       const tokenResponse = await fetch(
         `https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(corpId)}&corpsecret=${encodeURIComponent(appSecret)}`
       )
-      const tokenData = (await tokenResponse.json()) as any
+
+      const tokenText = await tokenResponse.text()
+      let tokenData: any
+      try {
+        tokenData = JSON.parse(tokenText)
+      } catch (e) {
+        throw new Error(`企业微信认证响应解析失败: ${tokenText}`)
+      }
+
       if (tokenData.errcode !== 0) {
         throw new Error(`企业微信认证失败: ${tokenData.errmsg}`)
       }
@@ -2256,7 +2288,15 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
           }),
         }
       )
-      const searchData = (await searchResponse.json()) as any
+
+      const searchText = await searchResponse.text()
+      let searchData: any
+      try {
+        searchData = JSON.parse(searchText)
+      } catch (e) {
+        throw new Error(`企业微信搜索响应解析失败: ${searchText}`)
+      }
+
       if (searchData.errcode !== 0 || !searchData.touser) {
         throw new Error(`未找到企业微信用户: ${params.recipient}`)
       }
@@ -2278,7 +2318,15 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
           }),
         }
       )
-      const messageData = (await messageResponse.json()) as any
+
+      const messageText = await messageResponse.text()
+      let messageData: any
+      try {
+        messageData = JSON.parse(messageText)
+      } catch (e) {
+        throw new Error(`企业微信消息发送响应解析失败: ${messageText}`)
+      }
+
       if (messageData.errcode !== 0) {
         throw new Error(`发送企业微信消息失败: ${messageData.errmsg}`)
       }
