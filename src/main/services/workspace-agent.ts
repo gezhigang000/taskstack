@@ -385,6 +385,10 @@ ${this.integrationManager.generateIntegrationsPrompt()}
 ### 消息发送操作（第三方集成）
 - send_dingtalk: 通过钉钉发送工作通知消息 { "recipient": "收件人姓名", "content": "消息内容", "title": "标题(可选)" }
   说明: 向指定钉钉用户发送工作通知，recipient 填写用户姓名，系统会自动搜索匹配
+- send_feishu: 通过飞书发送消息 { "recipient": "收件人姓名", "content": "消息内容", "title": "标题(可选)" }
+  说明: 向指定飞书用户发送消息，recipient 填写用户姓名，系统会自动搜索匹配
+- send_wechat_work: 通过企业微信发送消息 { "recipient": "收件人姓名", "content": "消息内容", "title": "标题(可选)" }
+  说明: 向指定企业微信用户发送消息，recipient 填写用户姓名，系统会自动搜索匹配
 
 ### 跨项目数据访问（用于分析和报告生成）
 你可以访问当前项目和其他项目的文档、表格数据，用于数据分析和报告生成。
@@ -761,6 +765,22 @@ ${pythonEnabled ? `
         // 第三方集成消息发送
         case 'send_dingtalk':
           action.result = await this.actionSendDingTalk({
+            recipient: p.recipient as string,
+            content: p.content as string,
+            title: p.title as string | undefined,
+          })
+          break
+
+        case 'send_feishu':
+          action.result = await this.actionSendFeishu({
+            recipient: p.recipient as string,
+            content: p.content as string,
+            title: p.title as string | undefined,
+          })
+          break
+
+        case 'send_wechat_work':
+          action.result = await this.actionSendWechatWork({
             recipient: p.recipient as string,
             content: p.content as string,
             title: p.title as string | undefined,
@@ -2108,6 +2128,169 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       recipient: params.recipient,
       taskId: result.taskId,
       message: `消息已成功发送给 ${params.recipient}`,
+    }
+  }
+
+  private async actionSendFeishu(params: {
+    recipient: string
+    content: string
+    title?: string
+  }) {
+    // 获取启用的飞书集成
+    const integration = this.integrationManager.getIntegrationByPlatform('feishu')
+    if (!integration) {
+      throw new Error('未配置飞书集成，请在设置中添加飞书集成配置')
+    }
+
+    const { appId, appSecret } = integration.config
+    if (!appId || !appSecret) {
+      throw new Error('飞书集成配置不完整，请检查 App ID 和 App Secret')
+    }
+
+    try {
+      // 获取飞书 access token
+      const tokenResponse = await fetch('https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          app_id: appId,
+          app_secret: appSecret,
+        }),
+      })
+      const tokenData = (await tokenResponse.json()) as any
+      if (tokenData.code !== 0) {
+        throw new Error(`飞书认证失败: ${tokenData.msg}`)
+      }
+
+      const token = tokenData.tenant_access_token
+
+      // 搜索飞书用户
+      const searchResponse = await fetch('https://open.feishu.cn/open-apis/contact/v3/users/search', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          query: params.recipient,
+          page_size: 10,
+        }),
+      })
+      const searchData = (await searchResponse.json()) as any
+      if (searchData.code !== 0 || !searchData.data?.items || searchData.data.items.length === 0) {
+        throw new Error(`未找到飞书用户: ${params.recipient}`)
+      }
+
+      const user = searchData.data.items[0]
+      const userId = user.user_id || user.open_id
+
+      // 发送消息
+      const messageResponse = await fetch('https://open.feishu.cn/open-apis/im/v1/messages', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          receive_id_type: 'user_id',
+          receive_id: userId,
+          content: JSON.stringify({
+            text: params.content,
+          }),
+          msg_type: 'text',
+        }),
+      })
+      const messageData = (await messageResponse.json()) as any
+      if (messageData.code !== 0) {
+        throw new Error(`发送飞书消息失败: ${messageData.msg}`)
+      }
+
+      return {
+        success: true,
+        recipient: params.recipient,
+        messageId: messageData.data?.message_id,
+        message: `消息已成功发送给飞书用户 ${params.recipient}`,
+      }
+    } catch (error: any) {
+      throw new Error(`飞书消息发送失败: ${error.message}`)
+    }
+  }
+
+  private async actionSendWechatWork(params: {
+    recipient: string
+    content: string
+    title?: string
+  }) {
+    // 获取启用的企业微信集成
+    const integration = this.integrationManager.getIntegrationByPlatform('wechat_work')
+    if (!integration) {
+      throw new Error('未配置企业微信集成，请在设置中添加企业微信集成配置')
+    }
+
+    const { corpId, appId, appSecret } = integration.config
+    if (!corpId || !appId || !appSecret) {
+      throw new Error('企业微信集成配置不完整，请检查企业 ID、应用 AgentId 和应用 Secret')
+    }
+
+    try {
+      // 获取企业微信 access token
+      const tokenResponse = await fetch(
+        `https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(corpId)}&corpsecret=${encodeURIComponent(appSecret)}`
+      )
+      const tokenData = (await tokenResponse.json()) as any
+      if (tokenData.errcode !== 0) {
+        throw new Error(`企业微信认证失败: ${tokenData.errmsg}`)
+      }
+
+      const token = tokenData.access_token
+
+      // 搜索企业微信用户
+      const searchResponse = await fetch(
+        `https://qyapi.weixin.qq.com/cgi-bin/user/search?access_token=${token}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            query_type: 1,
+            query: params.recipient,
+          }),
+        }
+      )
+      const searchData = (await searchResponse.json()) as any
+      if (searchData.errcode !== 0 || !searchData.touser) {
+        throw new Error(`未找到企业微信用户: ${params.recipient}`)
+      }
+
+      // 发送消息
+      const messageResponse = await fetch(
+        `https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token=${token}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            touser: searchData.touser,
+            msgtype: 'text',
+            agentid: appId,
+            text: {
+              content: params.content,
+            },
+            safe: 0,
+          }),
+        }
+      )
+      const messageData = (await messageResponse.json()) as any
+      if (messageData.errcode !== 0) {
+        throw new Error(`发送企业微信消息失败: ${messageData.errmsg}`)
+      }
+
+      return {
+        success: true,
+        recipient: params.recipient,
+        messageId: messageData.msgid,
+        message: `消息已成功发送给企业微信用户 ${params.recipient}`,
+      }
+    } catch (error: any) {
+      throw new Error(`企业微信消息发送失败: ${error.message}`)
     }
   }
 
