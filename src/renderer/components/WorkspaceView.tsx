@@ -2134,7 +2134,7 @@ export function WorkspaceView() {
           )}
 
           {/* 表格内容 */}
-          <div className="flex-1 min-h-0 overflow-auto p-3">
+          <div className="flex-1 min-h-0 overflow-auto">
             {spreadsheet ? (
               <div ref={spreadsheetRef} className="text-xs select-none" style={{ width: 'fit-content', minWidth: '100%' }}>
                 {/* 表头 */}
@@ -2258,7 +2258,7 @@ export function WorkspaceView() {
                                 } ${isFrozenRow ? 'sticky z-10 bg-white' : ''}`}
                                 style={{
                                   height: `${rowHeight}px`,
-                                  ...(isFrozenRow ? { top: `${40 + rowIndex * rowHeight}px` } : {})
+                                  ...(isFrozenRow ? { top: `${40 + rowIndex * rowHeight}px`, flexShrink: 0 } : {})
                                 }}
                               >
                                 {/* 行号 - 点击选择整行 */}
@@ -2318,9 +2318,9 @@ export function WorkspaceView() {
                                       key={col.key}
                                       className={`flex-shrink-0 border-r border-paper-300 last:border-r-0 ${
                                         isFirstColumn && !isGroupEnd ? 'border-b-0' : ''
-                                      } ${isFirstColumn && rowSpan > 1 ? 'bg-paper-50' : ''} ${
+                                      } ${isFirstColumn && rowSpan > 1 && !isSelected ? 'bg-paper-50' : ''} ${
                                         isSelected ? 'bg-primary-100 ring-1 ring-primary-400 ring-inset' : ''
-                                      } ${isFrozenCol ? 'sticky z-20 bg-white' : ''}`}
+                                      } ${isFrozenCol && !isSelected ? 'bg-white sticky z-20' : isFrozenCol ? 'sticky z-20' : ''}`}
                                       style={{
                                         width: `${colWidth}px`,
                                         minWidth: `${colWidth}px`,
@@ -2509,7 +2509,7 @@ export function WorkspaceView() {
                 </div>
               </div>
             ) : documentContent ? (
-              <div className="h-full w-full overflow-y-auto" style={{ minWidth: '400px' }}>
+              <div className="h-full w-full overflow-y-auto">
                 {currentDoc?.name.endsWith('.md') ? (
                   // Markdown 编辑器
                   <div className="h-full flex flex-col" data-color-mode="light">
@@ -2553,11 +2553,11 @@ export function WorkspaceView() {
                   </div>
                 ) : (
                   // 普通文本显示
-                  <div className="bg-white rounded-lg border border-paper-300 p-6 mx-auto" style={{ maxWidth: '100%' }}>
-                    <h2 className="text-lg font-medium text-ink-800 mb-4">
+                  <div className="bg-white w-full h-full">
+                    <h2 className="text-lg font-medium text-ink-800 px-3 py-2">
                       {currentDoc?.name}
                     </h2>
-                    <div className="whitespace-pre-wrap text-ink-700 text-sm leading-relaxed break-words">
+                    <div className="whitespace-pre-wrap text-ink-700 text-sm leading-relaxed break-words px-3 py-2">
                       {documentContent}
                     </div>
                   </div>
