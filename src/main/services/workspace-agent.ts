@@ -471,6 +471,12 @@ ${pythonEnabled ? `
       prompt += `\n\n提示：你可以使用 list_project_documents 查看任意项目的文档，然后使用 get_document_content 或 get_spreadsheet_data 获取内容。`
     }
 
+    // 添加外部工具描述
+    const toolsPrompt = this.toolManager.generateToolsPrompt()
+    if (toolsPrompt) {
+      prompt += toolsPrompt
+    }
+
     prompt += `\n\n请用中文回复，并根据用户请求执行相应操作。`
 
     return prompt
