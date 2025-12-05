@@ -682,6 +682,14 @@ export function WorkspaceView() {
     const updatedSpreadsheet = { ...spreadsheet, rows: newRows }
     setSpreadsheet(updatedSpreadsheet)
 
+    // 同步格式化数据
+    try {
+      const formatted = await window.taskstack.workspace.getFormattedSpreadsheet()
+      setFormattedSpreadsheet(formatted)
+    } catch (e) {
+      console.error('获取格式化数据失败:', e)
+    }
+
     // 同步到后端
     if (currentDoc) {
       await window.taskstack.document.update(currentDoc.id, { content: JSON.stringify(updatedSpreadsheet) })
@@ -1354,11 +1362,9 @@ export function WorkspaceView() {
       const updatedSpreadsheet = await window.taskstack.workspace.sortSpreadsheet(columnKey, newAscending)
       if (updatedSpreadsheet) {
         setSpreadsheet(updatedSpreadsheet)
-        loadFormattedSpreadsheet()
       }
     } catch (e: any) {
       console.error('排序失败:', e.message)
-      loadSpreadsheet()
     }
   }
 
