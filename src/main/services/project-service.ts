@@ -230,6 +230,14 @@ export class ProjectService {
       throw new Error('项目不存在')
     }
 
+    // 检查同一项目下是否已存在同名文档
+    const existingDoc = this.store.documents.find(
+      d => d.projectId === projectId && d.name === name
+    )
+    if (existingDoc) {
+      throw new Error(`文档"${name}"已存在，请使用不同的名称`)
+    }
+
     const doc: Document = {
       id: uuidv4(),
       projectId,
