@@ -13,6 +13,7 @@ import { WhisperService } from './services/whisper-service'
 import { CredentialManager } from './services/credential-manager'
 import { ToolManager } from './services/tool-manager'
 import { IntegrationManager } from './services/integration-manager'
+import { getLogger } from './services/logger'
 
 let mainWindow: BrowserWindow | null = null
 let aiService: AIService | null = null
@@ -921,6 +922,39 @@ ipcMain.handle('clipboard:readText', async () => {
   } catch (error: any) {
     console.error('剪贴板读取失败:', error)
     throw new Error(`剪贴板读取失败: ${error.message}`)
+  }
+})
+
+// ============ 日志管理 ============
+
+ipcMain.handle('logger:getLogs', async (_event, limit?: number) => {
+  try {
+    const logger = getLogger()
+    return logger.getRecentLogs(limit)
+  } catch (error: any) {
+    console.error('获取日志失败:', error)
+    throw new Error(`获取日志失败: ${error.message}`)
+  }
+})
+
+ipcMain.handle('logger:clearLogs', async () => {
+  try {
+    const logger = getLogger()
+    logger.clearLogs()
+    return { success: true }
+  } catch (error: any) {
+    console.error('清空日志失败:', error)
+    throw new Error(`清空日志失败: ${error.message}`)
+  }
+})
+
+ipcMain.handle('logger:getLogPath', async () => {
+  try {
+    const logger = getLogger()
+    return logger.getLogPath()
+  } catch (error: any) {
+    console.error('获取日志路径失败:', error)
+    throw new Error(`获取日志路径失败: ${error.message}`)
   }
 })
 

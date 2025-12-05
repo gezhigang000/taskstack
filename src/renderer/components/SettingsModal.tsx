@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { LogViewerModal } from './LogViewerModal'
 
 interface SettingsModalProps {
   onClose: () => void
@@ -55,6 +56,9 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
   const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>([])
   const [dataStats, setDataStats] = useState<DataStats | null>(null)
   const [deletingFile, setDeletingFile] = useState<string | null>(null)
+
+  // 日志查看器状态
+  const [showLogViewer, setShowLogViewer] = useState(false)
 
   // 加载本地模型列表
   useEffect(() => {
@@ -436,6 +440,16 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   <p className="text-xs text-ink-400 mt-4">
                     Copyright © 2024 TaskStack Team
                   </p>
+
+                  {/* 日志查看按钮 */}
+                  <div className="mt-8">
+                    <button
+                      onClick={() => setShowLogViewer(true)}
+                      className="px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium transition-colors"
+                    >
+                      查看运行日志
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -458,6 +472,12 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
           </button>
         </div>
       </div>
+
+      {/* 日志查看器弹窗 */}
+      <LogViewerModal
+        isOpen={showLogViewer}
+        onClose={() => setShowLogViewer(false)}
+      />
     </div>
   )
 }
