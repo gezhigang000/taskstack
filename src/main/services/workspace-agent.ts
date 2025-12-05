@@ -6,39 +6,17 @@ import { PythonBridge, getPythonBridge } from './python-bridge'
 import { ToolManager } from './tool-manager'
 import { CredentialManager } from './credential-manager'
 import { IntegrationManager } from './integration-manager'
+import { getLogger } from './logger'
 // FormulaEngine 在 spreadsheetService 中使用
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import fs from 'fs/promises'
-import fsSync from 'fs'
 import crypto from 'crypto'
-import path from 'path'
 
 function uuidv4(): string {
   return crypto.randomUUID()
 }
 
-/**
- * 写入日志到文件
- */
-function writeDebugLog(message: string, data?: unknown): void {
-  try {
-    // 使用临时目录存放日志，更容易找到
-    const logDir = path.join(process.env.HOME || '/tmp', '.taskstack-logs')
-    // 确保目录存在
-    if (!fsSync.existsSync(logDir)) {
-      fsSync.mkdirSync(logDir, { recursive: true })
-    }
-
-    const logFile = path.join(logDir, 'feishu-debug.log')
-    const timestamp = new Date().toISOString()
-    const logEntry = `[${timestamp}] ${message}\n${data ? JSON.stringify(data, null, 2) : ''}\n---\n`
-
-    fsSync.appendFileSync(logFile, logEntry, 'utf-8')
-    console.log(`[LOG] Written to ${logFile}`)
-  } catch (e) {
-    console.error('Failed to write debug log:', e)
-  }
-}
+const logger = getLogger()
 
 export interface WorkspaceContext {
   currentProjectId?: string
@@ -2172,8 +2150,11 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       throw new Error('飞书集成配置不完整，请检查 App ID 和 App Secret')
     }
 
+    logger.info('Feishu', '开始发送飞书消息', { recipient: params.recipient })
+
     try {
       // 获取飞书 access token
+      logger.debug('Feishu', '请求飞书 Token')
       const tokenResponse = await fetch('https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2188,20 +2169,23 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       try {
         tokenData = JSON.parse(tokenText)
       } catch (e) {
+        logger.error('Feishu', '飞书Token响应解析失败', { responseText: tokenText })
         throw new Error(`飞书认证响应解析失败: ${tokenText}`)
       }
 
       if (tokenData.code !== 0) {
+        logger.error('Feishu', '飞书认证失败', { code: tokenData.code, msg: tokenData.msg })
         throw new Error(`飞书认证失败: ${tokenData.msg}`)
       }
 
       const token = tokenData.tenant_access_token
-      console.log('[DEBUG] 获取飞书 Token 成功:', {
-        token: token ? `${token.substring(0, 20)}...` : 'undefined',
+      logger.info('Feishu', '获取飞书Token成功', {
+        tokenPrefix: token ? token.substring(0, 20) + '...' : 'undefined',
         expiresIn: tokenData.expires_in,
       })
 
       // 搜索飞书用户
+      logger.debug('Feishu', '搜索飞书用户', { query: params.recipient })
       const searchResponse = await fetch('https://open.feishu.cn/open-apis/contact/v3/users/search', {
         method: 'POST',
         headers: {
@@ -2219,15 +2203,22 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       try {
         searchData = JSON.parse(searchText)
       } catch (e) {
+        logger.error('Feishu', '飞书搜索响应解析失败', { responseText: searchText })
         throw new Error(`飞书搜索响应解析失败: ${searchText}`)
       }
 
       if (searchData.code !== 0 || !searchData.data?.items || searchData.data.items.length === 0) {
+        logger.warn('Feishu', '未找到飞书用户', {
+          recipient: params.recipient,
+          code: searchData.code,
+          itemsCount: searchData.data?.items?.length || 0
+        })
         throw new Error(`未找到飞书用户: ${params.recipient}`)
       }
 
       const user = searchData.data.items[0]
       const userId = user.user_id || user.open_id
+      logger.info('Feishu', '找到飞书用户', { userId, userName: user.name })
 
       // 发送消息
       const messagePayload = {
@@ -2238,12 +2229,10 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
         }),
         msg_type: 'text',
       }
-      writeDebugLog('飞书消息发送请求', {
-        url: 'https://open.feishu.cn/open-apis/im/v1/messages',
-        payload: messagePayload,
-        tokenPrefix: token.substring(0, 20),
+      logger.debug('Feishu', '准备发送飞书消息', {
+        userId,
+        contentLength: params.content.length,
       })
-      console.log('[DEBUG] 飞书消息发送请求已记录到日志')
 
       const messageResponse = await fetch('https://open.feishu.cn/open-apis/im/v1/messages', {
         method: 'POST',
@@ -2256,32 +2245,36 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       })
 
       const responseText = await messageResponse.text()
-      writeDebugLog('飞书消息发送响应', {
+      logger.debug('Feishu', '收到飞书API响应', {
         status: messageResponse.status,
-        headers: Object.fromEntries(messageResponse.headers.entries()),
-        text: responseText,
-        textLength: responseText.length,
-        textEncoding: responseText.substring(0, 20),
+        responseLength: responseText.length,
+        responsePreview: responseText.substring(0, 100),
       })
-
-      console.log('[DEBUG] 飞书消息发送响应状态:', messageResponse.status)
 
       let messageData: any
       try {
         messageData = JSON.parse(responseText)
       } catch (e) {
-        writeDebugLog('飞书API响应解析失败', {
-          responseText,
+        logger.error('Feishu', '飞书消息响应解析失败', {
           error: (e as any).message,
+          responseText,
           responseLength: responseText.length,
-          firstChars: responseText.substring(0, 100),
         })
         throw new Error(`飞书API响应解析失败: ${responseText}`)
       }
 
       if (messageData.code !== 0) {
+        logger.error('Feishu', '发送飞书消息失败', {
+          code: messageData.code,
+          msg: messageData.msg,
+        })
         throw new Error(`发送飞书消息失败: ${messageData.msg}`)
       }
+
+      logger.info('Feishu', '飞书消息发送成功', {
+        recipient: params.recipient,
+        messageId: messageData.data?.message_id,
+      })
 
       return {
         success: true,
@@ -2290,6 +2283,10 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
         message: `消息已成功发送给飞书用户 ${params.recipient}`,
       }
     } catch (error: any) {
+      logger.error('Feishu', '飞书消息发送过程出错', {
+        error: error.message,
+        stack: error.stack,
+      })
       throw new Error(`飞书消息发送失败: ${error.message}`)
     }
   }
