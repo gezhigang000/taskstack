@@ -12,7 +12,6 @@ import fs from 'fs/promises'
 import fsSync from 'fs'
 import crypto from 'crypto'
 import path from 'path'
-import { app } from 'electron'
 
 function uuidv4(): string {
   return crypto.randomUUID()
@@ -23,7 +22,8 @@ function uuidv4(): string {
  */
 function writeDebugLog(message: string, data?: unknown): void {
   try {
-    const logDir = path.join(app.getPath('userData'), 'logs')
+    // 使用临时目录存放日志，更容易找到
+    const logDir = path.join(process.env.HOME || '/tmp', '.taskstack-logs')
     // 确保目录存在
     if (!fsSync.existsSync(logDir)) {
       fsSync.mkdirSync(logDir, { recursive: true })
@@ -34,6 +34,7 @@ function writeDebugLog(message: string, data?: unknown): void {
     const logEntry = `[${timestamp}] ${message}\n${data ? JSON.stringify(data, null, 2) : ''}\n---\n`
 
     fsSync.appendFileSync(logFile, logEntry, 'utf-8')
+    console.log(`[LOG] Written to ${logFile}`)
   } catch (e) {
     console.error('Failed to write debug log:', e)
   }
