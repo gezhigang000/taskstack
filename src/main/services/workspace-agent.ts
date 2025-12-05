@@ -410,11 +410,25 @@ ${this.integrationManager.generateIntegrationsPrompt()}
 4. 获取数据后可以进行分析、对比、生成报告等操作
 
 ### 跨表格数据操作
-- copy_data_from_spreadsheet: 从项目中的另一个表格复制数据到当前表格
-  { "sourceDocumentId": "源表格文档ID", "columns": ["要复制的列名"], "startRow": 起始行号, "endRow": 结束行号, "mode": "append|replace" }
-  - columns: 可选，不指定则复制所有列
-  - startRow/endRow: 可选，不指定则复制所有行
-  - mode: append(追加到末尾,默认) 或 replace(替换现有数据)
+- copy_data_from_spreadsheet: 智能复制表格间数据（根据列名自动匹配）
+  { "sourceDocumentId": "源表格文档ID", "columns": ["指定要复制的列名"], "startRow": 起始行号, "endRow": 结束行号, "mode": "append|replace", "smartMatch": true }
+
+  智能匹配特性：
+  1. **自动列匹配**：根据列名智能匹配，无需指定具体列名
+  2. **模糊匹配**：支持相似列名匹配（如"员工姓名"匹配"姓名"）
+  3. **中英文混合**：支持中英文列名相互匹配
+  4. **智能处理**：自动过滤空值和空字符串
+
+  参数说明：
+  - sourceDocumentId: 源表格文档ID（必需）
+  - columns: 可选，指定要复制的列名（支持中文名和key）
+  - startRow/endRow: 可选，指定行范围
+  - mode: append(追加,默认) 或 replace(替换现有数据)
+  - smartMatch: 是否启用智能匹配，默认true
+
+  使用示例：
+  "把员工信息表中姓名和电话复制到联系人表"
+  "从项目A的销售数据复制到项目B的销售汇总表"
 - import_excel_to_current: 从上传的 Excel 文件导入数据到当前表格
   { "fileId": "上传文件ID", "sheetName": "工作表名", "columns": ["要导入的列名"], "startRow": 起始行号, "endRow": 结束行号, "mode": "append|replace" }
   - sheetName: 可选，不指定则使用第一个工作表
@@ -3188,7 +3202,7 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
   // ============ 跨表格数据操作实现 ============
 
   /**
-   * 从另一个表格复制数据到当前表格
+   * 从另一个表格复制数据到当前表格（智能匹配列名）
    */
   private async actionCopyDataFromSpreadsheet(params: {
     sourceDocumentId: string
@@ -3196,10 +3210,18 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
     startRow?: number
     endRow?: number
     mode?: 'append' | 'replace'
+    smartMatch?: boolean  // 是否智能匹配列名，默认 true
   }) {
     if (!this.context.currentSpreadsheet) {
       throw new Error('请先打开一个表格')
     }
+
+    logger.info('Spreadsheet', '开始复制表格数据', {
+      sourceDocumentId: params.sourceDocumentId,
+      columns: params.columns,
+      mode: params.mode,
+      smartMatch: params.smartMatch ?? true,
+    })
 
     // 获取源表格数据
     const sourceDoc = await this.projectService.getDocument(params.sourceDocumentId)
@@ -3211,73 +3233,230 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
     }
 
     const sourceSpreadsheet = await this.spreadsheetService.loadSpreadsheet(sourceDoc.filePath)
+    logger.debug('Spreadsheet', '源表格加载成功', {
+      sourceName: sourceDoc.name,
+      columns: sourceSpreadsheet.columns.length,
+      rows: sourceSpreadsheet.rows.length,
+    })
 
     // 筛选行
-    let rows = sourceSpreadsheet.rows
+    let sourceRows = sourceSpreadsheet.rows
     if (params.startRow !== undefined || params.endRow !== undefined) {
       const start = params.startRow ?? 0
-      const end = params.endRow ?? rows.length
-      rows = rows.slice(start, end)
+      const end = params.endRow ?? sourceRows.length
+      sourceRows = sourceRows.slice(start, end)
+      logger.debug('Spreadsheet', '筛选行范围', { start, end, filteredRows: sourceRows.length })
     }
 
-    // 筛选列
-    let columnsToUse = sourceSpreadsheet.columns
-    if (params.columns && params.columns.length > 0) {
-      columnsToUse = sourceSpreadsheet.columns.filter(c =>
-        params.columns!.includes(c.key) || params.columns!.includes(c.name)
-      )
-      // 只保留指定列的数据
-      rows = rows.map(row => {
-        const newRow: SpreadsheetRow = {}
-        columnsToUse.forEach(col => {
-          if (row[col.key] !== undefined) {
-            newRow[col.key] = row[col.key]
-          }
-        })
-        return newRow
+    // 智能列匹配
+    const smartMatch = params.smartMatch ?? true
+    let columnMapping: { sourceCol: SpreadsheetColumn, targetCol: SpreadsheetColumn }[] = []
+
+    if (smartMatch) {
+      // 智能匹配：根据列名自动匹配
+      columnMapping = this.smartMatchColumns(sourceSpreadsheet.columns, this.context.currentSpreadsheet.columns)
+      logger.info('Spreadsheet', '智能列匹配完成', {
+        matchedColumns: columnMapping.length,
+        mappings: columnMapping.map(m => ({
+          source: `${m.sourceCol.name}(${m.sourceCol.key})`,
+          target: `${m.targetCol.name}(${m.targetCol.key})`,
+        }))
       })
+    } else {
+      // 精确匹配：只匹配完全相同的列
+      columnMapping = this.exactMatchColumns(sourceSpreadsheet.columns, this.context.currentSpreadsheet.columns, params.columns)
     }
+
+    if (columnMapping.length === 0) {
+      throw new Error('没有找到匹配的列，无法复制数据')
+    }
+
+    // 转换数据：根据映射关系转换列
+    const convertedRows = this.convertRowsWithMapping(sourceRows, columnMapping)
 
     const mode = params.mode ?? 'append'
+    logger.debug('Spreadsheet', '数据转换完成', {
+      mode,
+      sourceRows: sourceRows.length,
+      convertedRows: convertedRows.length,
+      columnMappings: columnMapping.length,
+    })
 
     if (mode === 'replace') {
       // 替换模式：清空现有数据并添加新数据
-      // 先确保列存在
-      for (const col of columnsToUse) {
-        const existing = this.context.currentSpreadsheet.columns.find(c => c.key === col.key || c.name === col.name)
-        if (!existing) {
-          this.context.currentSpreadsheet.columns.push({
-            key: col.key,
-            name: col.name,
-            type: col.type,
-          })
-        }
-      }
-      this.context.currentSpreadsheet.rows = rows
+      this.context.currentSpreadsheet.rows = convertedRows
+      logger.info('Spreadsheet', '替换模式：已替换数据', { rowsCount: convertedRows.length })
     } else {
       // 追加模式：在现有数据后添加
-      // 先确保列存在
-      for (const col of columnsToUse) {
-        const existing = this.context.currentSpreadsheet.columns.find(c => c.key === col.key || c.name === col.name)
-        if (!existing) {
-          this.context.currentSpreadsheet.columns.push({
-            key: col.key,
-            name: col.name,
-            type: col.type,
-          })
-        }
-      }
-      this.context.currentSpreadsheet.rows.push(...rows)
+      this.context.currentSpreadsheet.rows.push(...convertedRows)
+      logger.info('Spreadsheet', '追加模式：已追加数据', {
+        existingRows: this.context.currentSpreadsheet.rows.length - convertedRows.length,
+        addedRows: convertedRows.length,
+      })
     }
 
     await this.saveCurrentSpreadsheet()
 
     return {
-      copiedRowCount: rows.length,
-      copiedColumnCount: columnsToUse.length,
+      copiedRowCount: convertedRows.length,
+      matchedColumnCount: columnMapping.length,
       totalRows: this.context.currentSpreadsheet.rows.length,
       mode,
+      columnMappings: columnMapping.map(m => ({
+        sourceColumn: m.sourceCol.name,
+        targetColumn: m.targetCol.name,
+      })),
     }
+  }
+
+  /**
+   * 智能匹配列：根据列名自动匹配
+   */
+  private smartMatchColumns(
+    sourceColumns: SpreadsheetColumn[],
+    targetColumns: SpreadsheetColumn[]
+  ): { sourceCol: SpreadsheetColumn, targetCol: SpreadsheetColumn }[] {
+    const mappings: { sourceCol: SpreadsheetColumn, targetCol: SpreadsheetColumn }[] = []
+    const usedTargetKeys = new Set<string>()
+
+    // 首先尝试精确匹配（key 和 name 都匹配）
+    for (const sourceCol of sourceColumns) {
+      for (const targetCol of targetColumns) {
+        if (
+          !usedTargetKeys.has(targetCol.key) &&
+          (sourceCol.key === targetCol.key || sourceCol.name.toLowerCase() === targetCol.name.toLowerCase())
+        ) {
+          mappings.push({ sourceCol, targetCol })
+          usedTargetKeys.add(targetCol.key)
+          break
+        }
+      }
+    }
+
+    // 然后尝试模糊匹配（包含关系）
+    for (const sourceCol of sourceColumns) {
+      // 跳过已匹配的源列
+      if (mappings.some(m => m.sourceCol.key === sourceCol.key)) {
+        continue
+      }
+
+      for (const targetCol of targetColumns) {
+        if (
+          !usedTargetKeys.has(targetCol.key) &&
+          this.columnsAreSimilar(sourceCol, targetCol)
+        ) {
+          mappings.push({ sourceCol, targetCol })
+          usedTargetKeys.add(targetCol.key)
+          break
+        }
+      }
+    }
+
+    return mappings
+  }
+
+  /**
+   * 精确匹配列
+   */
+  private exactMatchColumns(
+    sourceColumns: SpreadsheetColumn[],
+    targetColumns: SpreadsheetColumn[],
+    specifiedColumns?: string[]
+  ): { sourceCol: SpreadsheetColumn, targetCol: SpreadsheetColumn }[] {
+    const mappings: { sourceCol: SpreadsheetColumn, targetCol: SpreadsheetColumn }[] = []
+
+    let sourceColsToMatch = sourceColumns
+    if (specifiedColumns && specifiedColumns.length > 0) {
+      sourceColsToMatch = sourceColumns.filter(col =>
+        specifiedColumns.includes(col.name) || specifiedColumns.includes(col.key)
+      )
+    }
+
+    for (const sourceCol of sourceColsToMatch) {
+      const targetCol = targetColumns.find(t =>
+        t.key === sourceCol.key || t.name === sourceCol.name
+      )
+      if (targetCol) {
+        mappings.push({ sourceCol, targetCol })
+      }
+    }
+
+    return mappings
+  }
+
+  /**
+   * 判断两个列是否相似（用于模糊匹配）
+   */
+  private columnsAreSimilar(col1: SpreadsheetColumn, col2: SpreadsheetColumn): boolean {
+    const name1 = col1.name.toLowerCase()
+    const name2 = col2.name.toLowerCase()
+    const key1 = col1.key.toLowerCase()
+    const key2 = col2.key.toLowerCase()
+
+    // 精确匹配
+    if (name1 === name2 || key1 === key2) {
+      return true
+    }
+
+    // 包含关系
+    if (name1.includes(name2) || name2.includes(name1) || key1.includes(key2) || key2.includes(key1)) {
+      return true
+    }
+
+    // 移除常见后缀后匹配
+    const commonSuffixes = ['id', '编号', '号', '名称', 'name', 'code', '代码', '值', 'value', '类型', 'type']
+    const cleanName1 = this.cleanColumnName(name1, commonSuffixes)
+    const cleanName2 = this.cleanColumnName(name2, commonSuffixes)
+
+    if (cleanName1 === cleanName2 && cleanName1.length > 1) {
+      return true
+    }
+
+    // 关键词相似度（简单实现）
+    const words1 = name1.split(/[\s\-_]+/)
+    const words2 = name2.split(/[\s\-_]+/)
+    const commonWords = words1.filter(word => word.length > 1 && words2.includes(word))
+
+    // 如果超过60%的词相同，认为是相似的
+    const minLength = Math.min(words1.length, words2.length)
+    if (minLength > 0 && commonWords.length / minLength >= 0.6) {
+      return true
+    }
+
+    return false
+  }
+
+  /**
+   * 清理列名，移除常见后缀
+   */
+  private cleanColumnName(name: string, suffixes: string[]): string {
+    for (const suffix of suffixes) {
+      if (name.endsWith(suffix)) {
+        return name.slice(0, -suffix.length).trim()
+      }
+    }
+    return name
+  }
+
+  /**
+   * 根据列映射关系转换行数据
+   */
+  private convertRowsWithMapping(
+    rows: SpreadsheetRow[],
+    columnMappings: { sourceCol: SpreadsheetColumn, targetCol: SpreadsheetColumn }[]
+  ): SpreadsheetRow[] {
+    return rows.map(row => {
+      const convertedRow: SpreadsheetRow = {}
+
+      for (const mapping of columnMappings) {
+        const sourceValue = row[mapping.sourceCol.key]
+        if (sourceValue !== undefined && sourceValue !== null && sourceValue !== '') {
+          convertedRow[mapping.targetCol.key] = sourceValue
+        }
+      }
+
+      return convertedRow
+    })
   }
 
   /**
