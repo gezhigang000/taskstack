@@ -732,17 +732,7 @@ ipcMain.handle('integrations:get', async (_event, id) => {
 
 ipcMain.handle('integrations:testConnection', async (_event, id) => {
   try {
-    const integration = integrationManager.getIntegration(id)
-    if (!integration) {
-      return { success: false, error: '集成不存在' }
-    }
-
-    switch (integration.platform) {
-      case 'dingtalk':
-        return await integrationManager.testDingTalkConnection(id)
-      default:
-        return { success: false, error: '该平台暂不支持连接测试' }
-    }
+    return await integrationManager.testConnection(id)
   } catch (error: any) {
     console.error('测试连接失败:', error)
     return { success: false, error: error.message }

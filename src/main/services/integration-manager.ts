@@ -404,6 +404,202 @@ export class IntegrationManager {
   }
 
   /**
+   * 测试通用 API Key 连接（OpenAI、GitHub 等）
+   */
+  async testApiKeyConnection(integration: Integration): Promise<{ success: boolean; error?: string }> {
+    const { accessToken, apiKey } = integration.config
+    const token = accessToken || apiKey
+
+    if (!token) {
+      return { success: false, error: '未配置 API Key 或 Access Token' }
+    }
+
+    switch (integration.platform) {
+      case 'github':
+        // 测试 GitHub API
+        try {
+          const response = await fetch('https://api.github.com/user', {
+            headers: {
+              'Authorization': `token ${token}`,
+              'Accept': 'application/vnd.github.v3+json',
+            },
+          })
+          if (response.ok) {
+            return { success: true }
+          } else if (response.status === 401) {
+            return { success: false, error: 'GitHub Token 无效或已过期' }
+          } else {
+            return { success: false, error: `GitHub API 错误: ${response.statusText}` }
+          }
+        } catch (error: any) {
+          return { success: false, error: error.message }
+        }
+
+      case 'slack':
+        // 测试 Slack API
+        try {
+          const response = await fetch('https://slack.com/api/auth.test', {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${token}`,
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+          })
+          const data = (await response.json()) as any
+          if (data.ok) {
+            return { success: true }
+          } else {
+            return { success: false, error: `Slack 认证失败: ${data.error}` }
+          }
+        } catch (error: any) {
+          return { success: false, error: error.message }
+        }
+
+      default:
+        // 对于其他平台，只验证 token 不为空
+        return { success: true }
+    }
+  }
+
+  /**
+   * 测试 OAuth 凭证连接
+   */
+  async testOAuthConnection(integration: Integration): Promise<{ success: boolean; error?: string }> {
+    const { accessToken } = integration.config
+
+    if (!accessToken) {
+      return { success: false, error: '未配置 Access Token' }
+    }
+
+    switch (integration.platform) {
+      case 'google':
+        // 测试 Google API
+        try {
+          const response = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
+            headers: {
+              'Authorization': `Bearer ${accessToken}`,
+            },
+          })
+          if (response.ok) {
+            return { success: true }
+          } else if (response.status === 401) {
+            return { success: false, error: 'Google Token 无效或已过期' }
+          } else {
+            return { success: false, error: `Google API 错误: ${response.statusText}` }
+          }
+        } catch (error: any) {
+          return { success: false, error: error.message }
+        }
+
+      case 'notion':
+        // 测试 Notion API
+        try {
+          const response = await fetch('https://api.notion.com/v1/users/me', {
+            headers: {
+              'Authorization': `Bearer ${accessToken}`,
+              'Notion-Version': '2022-06-28',
+            },
+          })
+          if (response.ok) {
+            return { success: true }
+          } else if (response.status === 401) {
+            return { success: false, error: 'Notion Token 无效或已过期' }
+          } else {
+            return { success: false, error: `Notion API 错误: ${response.statusText}` }
+          }
+        } catch (error: any) {
+          return { success: false, error: error.message }
+        }
+
+      default:
+        // 对于其他平台，只验证 token 不为空
+        return { success: true }
+    }
+  }
+
+  /**
+   * 测试应用凭证连接（飞书、企业微信等）
+   */
+  async testAppCredentialsConnection(integration: Integration): Promise<{ success: boolean; error?: string }> {
+    const { appId, appSecret } = integration.config
+
+    if (!appId || !appSecret) {
+      return { success: false, error: '未配置 App ID 或 App Secret' }
+    }
+
+    switch (integration.platform) {
+      case 'feishu':
+        // 测试飞书 API
+        try {
+          const response = await fetch('https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              app_id: appId,
+              app_secret: appSecret,
+            }),
+          })
+          const data = (await response.json()) as any
+          if (data.code === 0) {
+            return { success: true }
+          } else {
+            return { success: false, error: `飞书认证失败: ${data.msg}` }
+          }
+        } catch (error: any) {
+          return { success: false, error: error.message }
+        }
+
+      case 'wechat_work':
+        // 测试企业微信 API
+        try {
+          const response = await fetch(
+            `https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(integration.config.corpId || '')}&corpsecret=${encodeURIComponent(appSecret)}`
+          )
+          const data = (await response.json()) as any
+          if (data.errcode === 0) {
+            return { success: true }
+          } else {
+            return { success: false, error: `企业微信认证失败: ${data.errmsg}` }
+          }
+        } catch (error: any) {
+          return { success: false, error: error.message }
+        }
+
+      default:
+        // 对于其他平台，只验证凭证不为空
+        return { success: true }
+    }
+  }
+
+  /**
+   * 通用测试连接方法
+   */
+  async testConnection(integrationId: string): Promise<{ success: boolean; error?: string }> {
+    const integration = this.getIntegration(integrationId)
+    if (!integration) {
+      return { success: false, error: '集成不存在' }
+    }
+
+    switch (integration.platform) {
+      case 'dingtalk':
+        return await this.testDingTalkConnection(integrationId)
+      case 'github':
+      case 'slack':
+        return await this.testApiKeyConnection(integration)
+      case 'google':
+      case 'notion':
+        return await this.testOAuthConnection(integration)
+      case 'feishu':
+      case 'wechat_work':
+        return await this.testAppCredentialsConnection(integration)
+      default:
+        return { success: false, error: '该平台暂不支持连接测试' }
+    }
+  }
+
+  /**
    * 生成集成的 AI 描述
    */
   generateIntegrationsPrompt(): string {
