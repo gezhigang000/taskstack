@@ -135,29 +135,36 @@ export function LogViewerModal({ isOpen, onClose }: LogViewerModalProps) {
         <div className="flex-1 overflow-auto p-4 bg-gray-50">
           {loading ? (
             <div className="flex items-center justify-center h-full">
-              <div className="text-gray-500">加载中...</div>
+              <div className="text-sm text-gray-500">加载中...</div>
             </div>
           ) : filteredLogs.length === 0 ? (
             <div className="flex items-center justify-center h-full">
-              <div className="text-gray-500">暂无日志</div>
+              <div className="text-sm text-gray-500">暂无日志</div>
             </div>
           ) : (
-            <div className="space-y-2 font-mono text-xs">
+            <div className="space-y-1.5 text-[11px]">
               {filteredLogs.map((log, index) => (
                 <div
                   key={index}
-                  className={`p-3 rounded-lg border ${
+                  className={`p-2 rounded border ${
                     log.level === 'error' ? 'bg-red-50 border-red-200' :
                     log.level === 'warn' ? 'bg-yellow-50 border-yellow-200' :
                     log.level === 'info' ? 'bg-blue-50 border-blue-200' :
                     'bg-gray-50 border-gray-200'
                   }`}
                 >
-                  <div className="flex items-start gap-3">
-                    <span className="text-gray-500 whitespace-nowrap">
-                      {new Date(log.timestamp).toLocaleString('zh-CN')}
+                  <div className="flex items-start gap-2 font-mono">
+                    <span className="text-gray-500 whitespace-nowrap text-[10px]">
+                      {new Date(log.timestamp).toLocaleString('zh-CN', {
+                        year: 'numeric',
+                        month: '2-digit',
+                        day: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit'
+                      })}
                     </span>
-                    <span className={`px-2 py-0.5 rounded text-xs font-semibold whitespace-nowrap ${
+                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold whitespace-nowrap ${
                       log.level === 'error' ? 'bg-red-200 text-red-800' :
                       log.level === 'warn' ? 'bg-yellow-200 text-yellow-800' :
                       log.level === 'info' ? 'bg-blue-200 text-blue-800' :
@@ -165,11 +172,11 @@ export function LogViewerModal({ isOpen, onClose }: LogViewerModalProps) {
                     }`}>
                       {log.level.toUpperCase()}
                     </span>
-                    <span className="text-purple-600 whitespace-nowrap">[{log.category}]</span>
-                    <span className="flex-1">{log.message}</span>
+                    <span className="text-purple-600 whitespace-nowrap text-[10px]">[{log.category}]</span>
+                    <span className="flex-1 text-[11px]">{log.message}</span>
                   </div>
                   {log.data && (
-                    <pre className="mt-2 p-2 bg-white rounded text-xs overflow-x-auto">
+                    <pre className="mt-1.5 p-1.5 bg-white rounded text-[10px] overflow-x-auto font-mono">
                       {JSON.stringify(log.data, null, 2)}
                     </pre>
                   )}

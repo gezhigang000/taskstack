@@ -112,17 +112,28 @@ class Logger {
       }
 
       const content = fs.readFileSync(this.logFile, 'utf-8')
-      const lines = content.split('\n').filter(line => line.trim())
+      const lines = content.split('\n')
 
       const entries: LogEntry[] = []
       let currentEntry: Partial<LogEntry> | null = null
+      let jsonBuffer: string[] = []
 
-      for (const line of lines) {
-        // 尝试解析日志行
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i]
+
+        // 尝试解析日志行（时间戳开头）
         const match = line.match(/^(\S+) \[(\w+)\] \[([^\]]+)\] (.+)$/)
         if (match) {
-          // 如果有之前的条目，保存它
+          // 如果有之前的条目，尝试解析并保存它
           if (currentEntry) {
+            if (jsonBuffer.length > 0) {
+              try {
+                currentEntry.data = JSON.parse(jsonBuffer.join('\n'))
+              } catch {
+                // JSON 解析失败，忽略
+              }
+              jsonBuffer = []
+            }
             entries.push(currentEntry as LogEntry)
           }
 
@@ -133,18 +144,21 @@ class Logger {
             category: match[3],
             message: match[4],
           }
-        } else if (currentEntry && line.trim().startsWith('{')) {
-          // 这可能是 JSON 数据
-          try {
-            currentEntry.data = JSON.parse(line)
-          } catch {
-            // 不是有效的 JSON，忽略
-          }
+        } else if (currentEntry && line.trim()) {
+          // 这是 JSON 数据的一部分
+          jsonBuffer.push(line)
         }
       }
 
       // 添加最后一个条目
       if (currentEntry) {
+        if (jsonBuffer.length > 0) {
+          try {
+            currentEntry.data = JSON.parse(jsonBuffer.join('\n'))
+          } catch {
+            // JSON 解析失败，忽略
+          }
+        }
         entries.push(currentEntry as LogEntry)
       }
 
