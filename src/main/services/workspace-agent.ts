@@ -2171,6 +2171,10 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       }
 
       const token = tokenData.tenant_access_token
+      console.log('[DEBUG] 获取飞书 Token 成功:', {
+        token: token ? `${token.substring(0, 20)}...` : 'undefined',
+        expiresIn: tokenData.expires_in,
+      })
 
       // 搜索飞书用户
       const searchResponse = await fetch('https://open.feishu.cn/open-apis/contact/v3/users/search', {
@@ -2201,27 +2205,44 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       const userId = user.user_id || user.open_id
 
       // 发送消息
+      const messagePayload = {
+        receive_id_type: 'user_id',
+        receive_id: userId,
+        content: JSON.stringify({
+          text: params.content,
+        }),
+        msg_type: 'text',
+      }
+      console.log('[DEBUG] 飞书消息发送请求:', {
+        url: 'https://open.feishu.cn/open-apis/im/v1/messages',
+        payload: messagePayload,
+      })
+
       const messageResponse = await fetch('https://open.feishu.cn/open-apis/im/v1/messages', {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
+          'Content-Type': 'application/json; charset=utf-8',
+          'Accept': 'application/json',
         },
-        body: JSON.stringify({
-          receive_id_type: 'user_id',
-          receive_id: userId,
-          content: JSON.stringify({
-            text: params.content,
-          }),
-          msg_type: 'text',
-        }),
+        body: JSON.stringify(messagePayload),
       })
 
       const responseText = await messageResponse.text()
+      console.log('[DEBUG] 飞书消息发送响应:', {
+        status: messageResponse.status,
+        headers: Object.fromEntries(messageResponse.headers.entries()),
+        text: responseText,
+      })
+
       let messageData: any
       try {
         messageData = JSON.parse(responseText)
       } catch (e) {
+        console.error('[DEBUG] 飞书API响应解析失败:', {
+          responseText,
+          error: (e as any).message,
+        })
         throw new Error(`飞书API响应解析失败: ${responseText}`)
       }
 
