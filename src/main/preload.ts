@@ -184,6 +184,33 @@ const clipboardAPI = {
   readText: () => ipcRenderer.invoke('clipboard:readText'),
 }
 
+// API 凭据管理 API
+const credentialsAPI = {
+  save: (name: string, type: string, value: string, metadata?: any) =>
+    ipcRenderer.invoke('credentials:save', name, type, value, metadata),
+  list: () => ipcRenderer.invoke('credentials:list'),
+  get: (id: string) => ipcRenderer.invoke('credentials:get', id),
+  delete: (id: string) => ipcRenderer.invoke('credentials:delete', id),
+  updateMetadata: (id: string, metadata: any) =>
+    ipcRenderer.invoke('credentials:updateMetadata', id, metadata),
+  updateValue: (id: string, newValue: string) =>
+    ipcRenderer.invoke('credentials:updateValue', id, newValue),
+}
+
+// 工具管理 API
+const toolsAPI = {
+  create: (tool: any) => ipcRenderer.invoke('tools:create', tool),
+  list: () => ipcRenderer.invoke('tools:list'),
+  get: (id: string) => ipcRenderer.invoke('tools:get', id),
+  update: (id: string, updates: any) =>
+    ipcRenderer.invoke('tools:update', id, updates),
+  delete: (id: string) => ipcRenderer.invoke('tools:delete', id),
+  toggle: (id: string, enabled: boolean) =>
+    ipcRenderer.invoke('tools:toggle', id, enabled),
+  execute: (toolId: string, params?: any) =>
+    ipcRenderer.invoke('tools:execute', toolId, params),
+}
+
 // 暴露到渲染进程
 contextBridge.exposeInMainWorld('taskstack', {
   ai: aiAPI,
@@ -200,6 +227,8 @@ contextBridge.exposeInMainWorld('taskstack', {
   data: dataAPI,
   voice: voiceAPI,
   clipboard: clipboardAPI,
+  credentials: credentialsAPI,
+  tools: toolsAPI,
 })
 
 // TypeScript 类型声明
@@ -220,6 +249,8 @@ declare global {
       data: typeof dataAPI
       voice: typeof voiceAPI
       clipboard: typeof clipboardAPI
+      credentials: typeof credentialsAPI
+      tools: typeof toolsAPI
     }
   }
 }

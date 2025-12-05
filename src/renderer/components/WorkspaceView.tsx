@@ -193,10 +193,8 @@ export function WorkspaceView() {
   const [isSelecting, setIsSelecting] = useState(false)
   const [selectionAnchor, setSelectionAnchor] = useState<{ row: number; col: number } | null>(null)
 
-  // 复制粘贴和撤销重做
+  // 复制粘贴
   const [clipboard, setClipboard] = useState<{ data: any[][]; startRow: number; startCol: number } | null>(null)
-  const [undoStack, setUndoStack] = useState<SpreadsheetData[]>([])
-  const [redoStack, setRedoStack] = useState<SpreadsheetData[]>([])
 
   // 筛选状态
   const [filters, setFilters] = useState<Record<string, string>>({})
@@ -580,39 +578,6 @@ export function WorkspaceView() {
     }
   }
 
-  // 保存当前状态到撤销栈
-  const saveToUndoStack = () => {
-    if (!spreadsheet) return
-    setUndoStack(prev => [...prev.slice(-49), JSON.parse(JSON.stringify(spreadsheet))])
-    setRedoStack([]) // 清空重做栈
-  }
-
-  // 撤销
-  const handleUndo = () => {
-    if (undoStack.length === 0 || !spreadsheet) return
-    const prevState = undoStack[undoStack.length - 1]
-    setRedoStack(prev => [...prev, JSON.parse(JSON.stringify(spreadsheet))])
-    setUndoStack(prev => prev.slice(0, -1))
-    setSpreadsheet(prevState)
-    // 同步到后端
-    if (currentDoc) {
-      window.taskstack.document.update(currentDoc.id, { content: JSON.stringify(prevState) })
-    }
-  }
-
-  // 重做
-  const handleRedo = () => {
-    if (redoStack.length === 0 || !spreadsheet) return
-    const nextState = redoStack[redoStack.length - 1]
-    setUndoStack(prev => [...prev, JSON.parse(JSON.stringify(spreadsheet))])
-    setRedoStack(prev => prev.slice(0, -1))
-    setSpreadsheet(nextState)
-    // 同步到后端
-    if (currentDoc) {
-      window.taskstack.document.update(currentDoc.id, { content: JSON.stringify(nextState) })
-    }
-  }
-
   // 复制选中的单元格
   const handleCopy = async () => {
     if (!selection || !spreadsheet) return
@@ -622,7 +587,11 @@ export function WorkspaceView() {
       const rowData: any[] = []
       for (let c = norm.startCol; c <= norm.endCol; c++) {
         const colKey = spreadsheet.columns[c]?.key
-        rowData.push(spreadsheet.rows[r]?.[colKey] ?? '')
+        // 使用格式化后的显示值（如果有），否则使用原始值
+        // 这样复制公式单元格时会复制计算结果而非公式本身
+        const formattedCell = formattedSpreadsheet?.rows[r]?.[colKey]
+        const value = formattedCell?.formatted ?? spreadsheet.rows[r]?.[colKey] ?? ''
+        rowData.push(value)
       }
       data.push(rowData)
     }
@@ -640,7 +609,6 @@ export function WorkspaceView() {
   // 粘贴
   const handlePaste = async () => {
     if (!selection || !spreadsheet) return
-    saveToUndoStack()
 
     const norm = getNormalizedSelection(selection)
     const startRow = norm.startRow
@@ -660,8 +628,10 @@ export function WorkspaceView() {
       }
     }
 
-    // 粘贴数据
-    const newRows = [...spreadsheet.rows]
+    // 深拷贝行数据以避免引用问题
+    const newRows = spreadsheet.rows.map(row => ({ ...row }))
+
+    // 设置粘贴值（直接覆盖，无需先清空）
     for (let r = 0; r < pasteData.length; r++) {
       const targetRow = startRow + r
       if (targetRow >= newRows.length) {
@@ -680,26 +650,25 @@ export function WorkspaceView() {
     }
 
     const updatedSpreadsheet = { ...spreadsheet, rows: newRows }
-    setSpreadsheet(updatedSpreadsheet)
 
-    // 同步格式化数据
-    try {
-      const formatted = await window.taskstack.workspace.getFormattedSpreadsheet()
-      setFormattedSpreadsheet(formatted)
-    } catch (e) {
-      console.error('获取格式化数据失败:', e)
-    }
-
-    // 同步到后端
+    // 先同步到后端，确保后端数据更新
     if (currentDoc) {
       await window.taskstack.document.update(currentDoc.id, { content: JSON.stringify(updatedSpreadsheet) })
+    }
+
+    // 更新本地 spreadsheet 状态
+    setSpreadsheet(updatedSpreadsheet)
+
+    // 从后端获取格式化数据（包含公式计算结果）
+    const formatted = await window.taskstack.workspace.getFormattedSpreadsheet()
+    if (formatted) {
+      setFormattedSpreadsheet(formatted)
     }
   }
 
   // 合并选中的单元格
   const handleMergeCells = async () => {
     if (!selection || !spreadsheet) return
-    saveToUndoStack()
 
     const norm = getNormalizedSelection(selection)
     // 检查是否至少选择了2个单元格
@@ -739,7 +708,6 @@ export function WorkspaceView() {
   // 取消合并单元格
   const handleUnmergeCells = async () => {
     if (!selection || !spreadsheet?.mergedCells) return
-    saveToUndoStack()
 
     const norm = getNormalizedSelection(selection)
     // 找到与选择区域重叠的合并单元格并移除
@@ -762,15 +730,38 @@ export function WorkspaceView() {
     }
   }
 
-  // 冻结行列
-  const handleFreeze = async (rows: number, cols: number) => {
+  // 冻结行列 - 支持独立切换首行和首列
+  const handleFreeze = async (action: 'toggle-row' | 'toggle-col' | 'set-both' | 'clear-all', rows?: number, cols?: number) => {
     if (!spreadsheet) return
-    saveToUndoStack()
+
+    let newFrozenRows = spreadsheet.frozenRows || 0
+    let newFrozenCols = spreadsheet.frozenCols || 0
+
+    switch (action) {
+      case 'toggle-row':
+        // 切换首行冻结状态
+        newFrozenRows = newFrozenRows === 1 ? 0 : 1
+        break
+      case 'toggle-col':
+        // 切换首列冻结状态
+        newFrozenCols = newFrozenCols === 1 ? 0 : 1
+        break
+      case 'set-both':
+        // 同时设置首行和首列
+        newFrozenRows = rows || 0
+        newFrozenCols = cols || 0
+        break
+      case 'clear-all':
+        // 清除所有冻结
+        newFrozenRows = 0
+        newFrozenCols = 0
+        break
+    }
 
     const updatedSpreadsheet = {
       ...spreadsheet,
-      frozenRows: rows,
-      frozenCols: cols,
+      frozenRows: newFrozenRows,
+      frozenCols: newFrozenCols,
     }
     setSpreadsheet(updatedSpreadsheet)
 
@@ -822,6 +813,14 @@ export function WorkspaceView() {
       if (!spreadsheet) return
       if (editingCell) return // 编辑状态不处理
 
+      // 检查焦点是否在输入元素上，如果是则不拦截键盘事件
+      const activeElement = document.activeElement
+      const isInputFocused =
+        activeElement?.tagName === 'INPUT' ||
+        activeElement?.tagName === 'TEXTAREA' ||
+        activeElement?.getAttribute('contenteditable') === 'true'
+      if (isInputFocused) return // 让输入框使用默认行为
+
       if ((e.metaKey || e.ctrlKey) && e.key === 'c') {
         if (selection) {
           e.preventDefault()
@@ -832,16 +831,6 @@ export function WorkspaceView() {
           e.preventDefault()
           handlePaste()
         }
-      } else if ((e.metaKey || e.ctrlKey) && e.key === 'z') {
-        e.preventDefault()
-        if (e.shiftKey) {
-          handleRedo()
-        } else {
-          handleUndo()
-        }
-      } else if ((e.metaKey || e.ctrlKey) && e.key === 'y') {
-        e.preventDefault()
-        handleRedo()
       } else if (e.key === 'Escape') {
         setSelection(null)
         setSelectionAnchor(null)
@@ -855,12 +844,11 @@ export function WorkspaceView() {
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [spreadsheet, selection, editingCell, clipboard, undoStack, redoStack])
+  }, [spreadsheet, selection, editingCell, clipboard])
 
   // 删除选中单元格内容
   const handleDeleteSelection = async () => {
     if (!selection || !spreadsheet) return
-    saveToUndoStack()
 
     const norm = getNormalizedSelection(selection)
     const newRows = [...spreadsheet.rows]
@@ -2024,25 +2012,6 @@ export function WorkspaceView() {
           {/* 电子表格工具栏 */}
           {spreadsheet && (
             <div className="flex items-center gap-1 px-3 py-1.5 border-b border-paper-400 bg-paper-200 text-xs flex-wrap">
-              {/* 撤销重做 */}
-              <button
-                onClick={handleUndo}
-                disabled={undoStack.length === 0}
-                className="px-2 py-1 rounded hover:bg-paper-300 disabled:opacity-40 disabled:cursor-not-allowed"
-                title="撤销 (Ctrl+Z)"
-              >
-                ↩ 撤销
-              </button>
-              <button
-                onClick={handleRedo}
-                disabled={redoStack.length === 0}
-                className="px-2 py-1 rounded hover:bg-paper-300 disabled:opacity-40 disabled:cursor-not-allowed"
-                title="重做 (Ctrl+Y)"
-              >
-                ↪ 重做
-              </button>
-              <div className="w-px h-4 bg-paper-400 mx-1" />
-
               {/* 复制粘贴 */}
               <button
                 onClick={handleCopy}
@@ -2089,28 +2058,20 @@ export function WorkspaceView() {
                 <div className="absolute left-0 top-full pt-1 hidden group-hover:block z-50">
                   <div className="bg-white border border-paper-300 rounded shadow-lg min-w-32">
                     <button
-                      onClick={() => handleFreeze(1, 0)}
-                      className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
+                      onClick={() => handleFreeze('toggle-row')}
+                      className={`block w-full text-left px-3 py-1.5 hover:bg-paper-100 ${
+                        spreadsheet?.frozenRows === 1 ? 'bg-paper-200 font-medium' : ''
+                      }`}
                     >
-                      冻结首行
+                      {spreadsheet?.frozenRows === 1 ? '取消冻结首行' : '冻结首行'}
                     </button>
                     <button
-                      onClick={() => handleFreeze(0, 1)}
-                      className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
+                      onClick={() => handleFreeze('toggle-col')}
+                      className={`block w-full text-left px-3 py-1.5 hover:bg-paper-100 ${
+                        spreadsheet?.frozenCols === 1 ? 'bg-paper-200 font-medium' : ''
+                      }`}
                     >
-                      冻结首列
-                    </button>
-                    <button
-                      onClick={() => handleFreeze(1, 1)}
-                      className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
-                    >
-                      冻结首行首列
-                    </button>
-                    <button
-                      onClick={() => handleFreeze(0, 0)}
-                      className="block w-full text-left px-3 py-1.5 hover:bg-paper-100"
-                    >
-                      取消冻结
+                      {spreadsheet?.frozenCols === 1 ? '取消冻结首列' : '冻结首列'}
                     </button>
                   </div>
                 </div>
@@ -2264,7 +2225,7 @@ export function WorkspaceView() {
                                 } ${isFrozenRow ? 'sticky z-10 bg-white' : ''}`}
                                 style={{
                                   height: `${rowHeight}px`,
-                                  ...(isFrozenRow ? { top: `${40 + rowIndex * rowHeight}px`, flexShrink: 0 } : {})
+                                  ...(isFrozenRow ? { top: `${32 + rowIndex * rowHeight}px`, flexShrink: 0 } : {})
                                 }}
                               >
                                 {/* 行号 - 点击选择整行 */}
@@ -2279,7 +2240,7 @@ export function WorkspaceView() {
                                 {spreadsheet.columns.map((col, colIndex) => {
                                   const formattedCell = getFormattedCellValue(rowIndex, col.key)
                                   const rawValue = getRawCellValue(rowIndex, col.key)
-                                  const displayValue = formattedCell?.formatted ?? String(rawValue ?? '')
+                                  const displayValue = formattedCell?.formatted ?? (rawValue !== null && rawValue !== undefined ? String(rawValue) : '')
                                   const isFormula = formattedCell?.isFormula || (typeof rawValue === 'string' && rawValue.startsWith('='))
                                   const hasError = formattedCell?.error
                                   const colWidth = columnWidths[col.key] || 128
@@ -2350,12 +2311,12 @@ export function WorkspaceView() {
                                       ) : (
                                         <div
                                           className={`px-2 py-1.5 truncate cursor-pointer hover:bg-primary-50 ${
-                                            hasError ? 'text-red-500 bg-red-50' : 'text-ink-600'
+                                            hasError ? 'text-red-600 bg-red-50 ring-1 ring-red-400 ring-inset' : 'text-ink-600'
                                           } ${isFormula ? 'relative' : ''} ${
                                             isFirstColumn && isGroupStart && rowSpan > 1 ? 'font-medium' : ''
                                           }`}
                                           onDoubleClick={() => startEditing(rowIndex, col.key, rawValue)}
-                                          title={isFormula ? `公式: ${rawValue}\n结果: ${displayValue}` : String(rawValue ?? '')}
+                                          title={hasError ? `错误: ${formattedCell?.error}\n公式: ${rawValue}` : isFormula ? `公式: ${rawValue}\n结果: ${displayValue}` : String(rawValue ?? '')}
                                         >
                                           {isFormula && (
                                             <span className="absolute top-0 left-0 text-[8px] text-primary-500 leading-none">ƒ</span>

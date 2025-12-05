@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { ChatView } from './components/ChatView'
 import { WorkspaceView } from './components/WorkspaceView'
+import { ToolsView } from './components/ToolsView'
 import { Sidebar } from './components/Sidebar'
 import { TitleBar } from './components/TitleBar'
 import { SettingsModal } from './components/SettingsModal'
@@ -97,11 +98,7 @@ export default function App() {
         <main className="flex-1 overflow-hidden">
           {currentView === 'chat' && <ChatView />}
           {currentView === 'workspace' && <WorkspaceView />}
-          {currentView === 'tools' && (
-            <div className="flex items-center justify-center h-full text-ink-400">
-              AI 工具集 - 即将推出
-            </div>
-          )}
+          {currentView === 'tools' && <ToolsView />}
         </main>
       </div>
 

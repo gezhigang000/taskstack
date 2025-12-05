@@ -10,6 +10,8 @@ import { SpreadsheetService } from './services/spreadsheet-service'
 import { ExportService } from './services/export-service'
 import { getPythonBridge, closePythonBridge } from './services/python-bridge'
 import { WhisperService } from './services/whisper-service'
+import { CredentialManager } from './services/credential-manager'
+import { ToolManager } from './services/tool-manager'
 
 let mainWindow: BrowserWindow | null = null
 let aiService: AIService | null = null
@@ -20,6 +22,8 @@ let spreadsheetService: SpreadsheetService | null = null
 let whisperService: WhisperService | null = null
 const configStore = new ConfigStore()
 const exportService = new ExportService()
+const credentialManager = new CredentialManager()
+const toolManager = new ToolManager()
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -562,6 +566,136 @@ ipcMain.handle('data:openInFinder', async () => {
   const dataDir = projectService.getDataDir()
   const { shell } = require('electron')
   shell.openPath(dataDir)
+})
+
+// ============ IPC 处理器 - API 凭据管理 ============
+
+ipcMain.handle('credentials:save', async (_event, name, type, value, metadata) => {
+  try {
+    const id = await credentialManager.saveCredential({ name, type, value, metadata })
+    return { success: true, id }
+  } catch (error: any) {
+    console.error('保存凭据失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('credentials:list', async () => {
+  try {
+    return credentialManager.listCredentials()
+  } catch (error: any) {
+    console.error('获取凭据列表失败:', error)
+    return []
+  }
+})
+
+ipcMain.handle('credentials:get', async (_event, id) => {
+  try {
+    return await credentialManager.getCredential(id)
+  } catch (error: any) {
+    console.error('获取凭据失败:', error)
+    return null
+  }
+})
+
+ipcMain.handle('credentials:delete', async (_event, id) => {
+  try {
+    const success = credentialManager.deleteCredential(id)
+    return { success }
+  } catch (error: any) {
+    console.error('删除凭据失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('credentials:updateMetadata', async (_event, id, metadata) => {
+  try {
+    const success = credentialManager.updateMetadata(id, metadata)
+    return { success }
+  } catch (error: any) {
+    console.error('更新凭据元数据失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('credentials:updateValue', async (_event, id, newValue) => {
+  try {
+    const success = await credentialManager.updateValue(id, newValue)
+    return { success }
+  } catch (error: any) {
+    console.error('更新凭据值失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+// ============ IPC 处理器 - 工具管理 ============
+
+ipcMain.handle('tools:create', async (_event, tool) => {
+  try {
+    const newTool = toolManager.createTool(tool)
+    return { success: true, tool: newTool }
+  } catch (error: any) {
+    console.error('创建工具失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('tools:list', async () => {
+  try {
+    return toolManager.listTools()
+  } catch (error: any) {
+    console.error('获取工具列表失败:', error)
+    return []
+  }
+})
+
+ipcMain.handle('tools:get', async (_event, id) => {
+  try {
+    return toolManager.getTool(id)
+  } catch (error: any) {
+    console.error('获取工具失败:', error)
+    return null
+  }
+})
+
+ipcMain.handle('tools:update', async (_event, id, updates) => {
+  try {
+    const tool = toolManager.updateTool(id, updates)
+    return { success: tool !== null, tool }
+  } catch (error: any) {
+    console.error('更新工具失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('tools:delete', async (_event, id) => {
+  try {
+    const success = toolManager.deleteTool(id)
+    return { success }
+  } catch (error: any) {
+    console.error('删除工具失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('tools:toggle', async (_event, id, enabled) => {
+  try {
+    const success = toolManager.toggleTool(id, enabled)
+    return { success }
+  } catch (error: any) {
+    console.error('切换工具状态失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('tools:execute', async (_event, toolId, params) => {
+  try {
+    const result = await toolManager.executeTool(toolId, params, credentialManager)
+    return result
+  } catch (error: any) {
+    console.error('执行工具失败:', error)
+    return { success: false, error: error.message }
+  }
 })
 
 // ============ IPC 处理器 - 导出功能 ============

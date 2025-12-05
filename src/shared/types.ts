@@ -54,3 +54,17 @@ export interface AppState {
   ollamaStatus: 'checking' | 'online' | 'offline'
   activeProvider: AIProvider | null
 }
+
+// API 凭据类型
+export interface ApiCredential {
+  id: string
+  name: string
+  type: 'bearer' | 'basic' | 'api-key' | 'oauth'
+  metadata?: {
+    baseUrl?: string
+    headers?: Record<string, string>
+    description?: string
+  }
+  createdAt: number
+  lastUsedAt?: number
+}

@@ -3,6 +3,8 @@ import { ProjectService } from './project-service'
 import { SpreadsheetService, Spreadsheet, SpreadsheetColumn, SpreadsheetRow, ColumnFormat, TableGetter } from './spreadsheet-service'
 import { DocumentParser, ParsedDocument } from './document-parser'
 import { PythonBridge, getPythonBridge } from './python-bridge'
+import { ToolManager } from './tool-manager'
+import { CredentialManager } from './credential-manager'
 // FormulaEngine 在 spreadsheetService 中使用
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import fs from 'fs/promises'
@@ -49,21 +51,34 @@ export class WorkspaceAgent {
   private spreadsheetService: SpreadsheetService
   private documentParser: DocumentParser
   private pythonBridge: PythonBridge | null = null
+  private toolManager: ToolManager
+  private credentialManager: CredentialManager
   private context: WorkspaceContext
 
   constructor(
     aiService: AIService,
-    projectService: ProjectService
+    projectService: ProjectService,
+    toolManager?: ToolManager,
+    credentialManager?: CredentialManager
   ) {
     this.aiService = aiService
     this.projectService = projectService
     this.spreadsheetService = new SpreadsheetService()
     this.documentParser = new DocumentParser()
+    this.toolManager = toolManager || new ToolManager()
+    this.credentialManager = credentialManager || new CredentialManager()
     this.context = {
       uploadedFiles: new Map(),
       conversationHistory: [],
       usePython: false,
     }
+  }
+
+  /**
+   * 获取工具管理器（供外部使用）
+   */
+  getToolManager(): ToolManager {
+    return this.toolManager
   }
 
   /**
@@ -262,6 +277,45 @@ ${pythonEnabled ? '5. 使用 Python/pandas 进行高级数据分析\n6. 执行�
 - add_columns: 批量添加多列 { "columns": [{"key": "col1", "name": "列名1"}, {"key": "col2", "name": "列名2"}] }
 - add_rows: 添加数据行（必须在创建表格后使用）{ "rows": [{"col1": "值1", "col2": "值2"}] }
 - update_cell: 更新单元格 { "row": 0, "column": "col1", "value": "新值" }
+- update_column: 批量修改整列的值 { "column": "col1或列名", "value": "新值" }
+  示例：将第二列所有值改为"证书" -> { "column": 1, "value": "证书" } 或 { "column": "列名", "value": "证书" }
+  column 可以是列索引（从0开始的数字）、列key 或列名
+- delete_rows: 删除行 { "rows": [0, 2, 5] } 或 { "range": { "start": 0, "end": 5 } } 或 { "condition": { "column": "状态", "value": "已删除" } }
+  示例：删除第1行 -> { "rows": [0] }
+  示例：删除第1到第5行 -> { "range": { "start": 0, "end": 5 } }
+  示例：删除状态为"已删除"的所有行 -> { "condition": { "column": "状态", "value": "已删除" } }
+- delete_column: 删除列 { "column": "col1" }
+  column 可以是列索引（从0开始的数字）、列key 或列名
+  示例：删除第三列 -> { "column": 2 }
+  示例：删除名为"备注"的列 -> { "column": "备注" }
+- rename_column: 重命名列 { "column": "col1", "newName": "新列名" }
+  column 可以是列索引（从0开始的数字）、列key 或列名
+  示例：将第二列重命名为"证书类型" -> { "column": 1, "newName": "证书类型" }
+- insert_row: 在指定位置插入行 { "index": 0, "data": {"col1": "值1"} }
+  index: 插入位置（0表示最前面，不填则追加到末尾）
+  data: 可选，行数据
+- move_row: 移动行位置 { "from": 0, "to": 5 }
+  将第from行移动到第to行的位置
+- move_column: 移动列位置 { "from": 0, "to": 2 } 或 { "from": "列名", "to": 2 }
+  将列从一个位置移动到另一个位置
+- duplicate_row: 复制行 { "index": 0, "count": 1 }
+  复制第index行，count为复制次数（默认1）
+- find_replace: 查找替换 { "find": "旧值", "replace": "新值", "column": "列名", "matchCase": false, "matchWhole": false }
+  column: 可选，限定在某列内查找
+  matchCase: 是否区分大小写（默认false）
+  matchWhole: 是否全词匹配（默认false）
+- clear_column: 清空列的所有值 { "column": "列名" }
+  将指定列的所有单元格值设为空
+- fill_column: 填充列 { "column": "列名", "value": "填充值", "pattern": "sequence", "start": 1 }
+  value: 固定值填充（与pattern二选一）
+  pattern: 模式填充，可选 "sequence"(序号)、"copy"(复制另一列)
+  start: 序号起始值（默认1）
+  sourceColumn: 当pattern为"copy"时，指定源列
+- copy_column: 复制列 { "column": "列名", "newName": "新列名", "position": "after" }
+  复制一列及其所有数据
+  position: 新列位置，"after"(在原列后)、"before"(在原列前)、"end"(末尾)，默认"after"
+- swap_columns: 交换两列位置 { "column1": "列名1", "column2": "列名2" }
+  交换两列的位置
 - set_column_format: 设置列格式 { "column": "col1", "format": { "type": "currency", "decimals": 2, "currencySymbol": "¥" } }
   可用格式类型: general(通用), text(文本), number(数字), currency(货币), percentage(百分比), date(日期), datetime(日期时间)
 
@@ -320,6 +374,9 @@ ${pythonEnabled ? '5. 使用 Python/pandas 进行高级数据分析\n6. 执行�
 - import_from_upload: 从上传文件导入 { "fileId": "文件ID", "sheetName": "工作表名" }
 - get_uploaded_file: 获取上传文件的完整内容 { "fileId": "文件ID" }
 - fetch_api_data: 获取API数据 { "url": "API地址", "method": "GET|POST", "headers": {} }
+- use_tool: 调用已配置的外部工具 { "name": "工具名称", "params": { "参数名": "参数值" } }
+  说明: 调用用户预先配置的 HTTP 接口或数据连接器获取外部数据
+${this.toolManager.generateToolsPrompt()}
 
 ### 跨项目数据访问（用于分析和报告生成）
 你可以访问当前项目和其他项目的文档、表格数据，用于数据分析和报告生成。
@@ -538,6 +595,103 @@ ${pythonEnabled ? `
           })
           break
 
+        case 'update_column':
+          action.result = await this.actionUpdateColumn({
+            column: p.column as string | number,
+            value: p.value,
+          })
+          break
+
+        case 'delete_rows':
+          action.result = await this.actionDeleteRows({
+            rows: p.rows as number[] | undefined,
+            range: p.range as { start: number; end: number } | undefined,
+            condition: p.condition as { column: string; value: any } | undefined,
+          })
+          break
+
+        case 'delete_column':
+          action.result = await this.actionDeleteColumn({
+            column: p.column as string | number,
+          })
+          break
+
+        case 'rename_column':
+          action.result = await this.actionRenameColumn({
+            column: p.column as string | number,
+            newName: p.newName as string,
+          })
+          break
+
+        case 'insert_row':
+          action.result = await this.actionInsertRow({
+            index: p.index as number | undefined,
+            data: p.data as Record<string, any> | undefined,
+          })
+          break
+
+        case 'move_row':
+          action.result = await this.actionMoveRow({
+            from: p.from as number,
+            to: p.to as number,
+          })
+          break
+
+        case 'move_column':
+          action.result = await this.actionMoveColumn({
+            from: p.from as string | number,
+            to: p.to as number,
+          })
+          break
+
+        case 'duplicate_row':
+          action.result = await this.actionDuplicateRow({
+            index: p.index as number,
+            count: p.count as number | undefined,
+          })
+          break
+
+        case 'find_replace':
+          action.result = await this.actionFindReplace({
+            find: p.find as string,
+            replace: p.replace as string,
+            column: p.column as string | undefined,
+            matchCase: p.matchCase as boolean | undefined,
+            matchWhole: p.matchWhole as boolean | undefined,
+          })
+          break
+
+        case 'clear_column':
+          action.result = await this.actionClearColumn({
+            column: p.column as string | number,
+          })
+          break
+
+        case 'fill_column':
+          action.result = await this.actionFillColumn({
+            column: p.column as string | number,
+            value: p.value as string | undefined,
+            pattern: p.pattern as 'sequence' | 'copy' | undefined,
+            start: p.start as number | undefined,
+            sourceColumn: p.sourceColumn as string | undefined,
+          })
+          break
+
+        case 'copy_column':
+          action.result = await this.actionCopyColumn({
+            column: p.column as string | number,
+            newName: p.newName as string,
+            position: p.position as 'after' | 'before' | 'end' | undefined,
+          })
+          break
+
+        case 'swap_columns':
+          action.result = await this.actionSwapColumns({
+            column1: p.column1 as string | number,
+            column2: p.column2 as string | number,
+          })
+          break
+
         case 'set_column_format':
           action.result = await this.actionSetColumnFormat({
             column: p.column as string,
@@ -579,6 +733,14 @@ ${pythonEnabled ? `
         case 'get_uploaded_file':
           action.result = this.actionGetUploadedFile({
             fileId: p.fileId as string,
+          })
+          break
+
+        // 外部工具调用
+        case 'use_tool':
+          action.result = await this.actionUseTool({
+            name: p.name as string,
+            params: p.params as Record<string, any>,
           })
           break
 
@@ -878,6 +1040,724 @@ ${pythonEnabled ? `
     return { updated: true }
   }
 
+  private async actionUpdateColumn(params: {
+    column: string | number
+    value: any
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    // 解析列标识（支持列索引、列key、列名）
+    let targetColumn: { key: string; name: string } | undefined
+
+    if (typeof params.column === 'number') {
+      // 列索引（从0开始）
+      if (params.column >= 0 && params.column < this.context.currentSpreadsheet.columns.length) {
+        targetColumn = this.context.currentSpreadsheet.columns[params.column]
+      }
+    } else {
+      // 列key或列名
+      targetColumn = this.context.currentSpreadsheet.columns.find(
+        c => c.key === params.column || c.name === params.column
+      )
+    }
+
+    if (!targetColumn) {
+      throw new Error(`找不到列: ${params.column}`)
+    }
+
+    // 更新该列所有行的值
+    const rowCount = this.context.currentSpreadsheet.rows.length
+    for (let i = 0; i < rowCount; i++) {
+      this.context.currentSpreadsheet.rows[i][targetColumn.key] = params.value
+    }
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      column: targetColumn.name,
+      columnKey: targetColumn.key,
+      updatedRows: rowCount,
+      newValue: params.value,
+    }
+  }
+
+  /**
+   * 删除行操作
+   * 支持三种模式：指定行索引、范围、条件
+   */
+  private async actionDeleteRows(params: {
+    rows?: number[]
+    range?: { start: number; end: number }
+    condition?: { column: string; value: any }
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    const rowsToDelete: number[] = []
+
+    if (params.rows && params.rows.length > 0) {
+      // 模式1：指定行索引
+      rowsToDelete.push(...params.rows)
+    } else if (params.range) {
+      // 模式2：范围删除
+      const start = Math.max(0, params.range.start)
+      const end = Math.min(params.range.end, this.context.currentSpreadsheet.rows.length)
+      for (let i = start; i < end; i++) {
+        rowsToDelete.push(i)
+      }
+    } else if (params.condition) {
+      // 模式3：条件删除
+      const { column, value } = params.condition
+
+      // 解析列标识
+      let targetColumn: { key: string; name: string } | undefined
+      if (typeof column === 'number') {
+        if (column >= 0 && column < this.context.currentSpreadsheet.columns.length) {
+          targetColumn = this.context.currentSpreadsheet.columns[column]
+        }
+      } else {
+        targetColumn = this.context.currentSpreadsheet.columns.find(
+          c => c.key === column || c.name === column
+        )
+      }
+
+      if (!targetColumn) {
+        throw new Error(`找不到列: ${column}`)
+      }
+
+      // 找出符合条件的行
+      this.context.currentSpreadsheet.rows.forEach((row, index) => {
+        if (row[targetColumn!.key] === value) {
+          rowsToDelete.push(index)
+        }
+      })
+    } else {
+      throw new Error('请指定要删除的行：rows（行索引数组）、range（范围）或 condition（条件）')
+    }
+
+    if (rowsToDelete.length === 0) {
+      return {
+        deletedCount: 0,
+        message: '没有找到符合条件的行',
+      }
+    }
+
+    // 按索引从大到小排序，避免删除时索引错位
+    rowsToDelete.sort((a, b) => b - a)
+
+    // 删除重复的索引
+    const uniqueRows = [...new Set(rowsToDelete)]
+
+    // 验证索引有效性
+    const invalidRows = uniqueRows.filter(
+      i => i < 0 || i >= this.context.currentSpreadsheet!.rows.length
+    )
+    if (invalidRows.length > 0) {
+      throw new Error(`行索引超出范围: ${invalidRows.join(', ')}`)
+    }
+
+    // 执行删除
+    for (const rowIndex of uniqueRows) {
+      this.context.currentSpreadsheet.rows.splice(rowIndex, 1)
+    }
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      deletedCount: uniqueRows.length,
+      remainingRows: this.context.currentSpreadsheet.rows.length,
+    }
+  }
+
+  /**
+   * 删除列操作
+   */
+  private async actionDeleteColumn(params: {
+    column: string | number
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    // 解析列标识
+    let targetColumnIndex = -1
+    let targetColumn: { key: string; name: string } | undefined
+
+    if (typeof params.column === 'number') {
+      // 列索引
+      if (params.column >= 0 && params.column < this.context.currentSpreadsheet.columns.length) {
+        targetColumnIndex = params.column
+        targetColumn = this.context.currentSpreadsheet.columns[params.column]
+      }
+    } else {
+      // 列key或列名
+      targetColumnIndex = this.context.currentSpreadsheet.columns.findIndex(
+        c => c.key === params.column || c.name === params.column
+      )
+      if (targetColumnIndex >= 0) {
+        targetColumn = this.context.currentSpreadsheet.columns[targetColumnIndex]
+      }
+    }
+
+    if (targetColumnIndex < 0 || !targetColumn) {
+      throw new Error(`找不到列: ${params.column}`)
+    }
+
+    // 从列数组中删除
+    this.context.currentSpreadsheet.columns.splice(targetColumnIndex, 1)
+
+    // 从所有行中删除该列的数据
+    for (const row of this.context.currentSpreadsheet.rows) {
+      delete row[targetColumn.key]
+    }
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      deletedColumn: targetColumn.name,
+      deletedColumnKey: targetColumn.key,
+      remainingColumns: this.context.currentSpreadsheet.columns.length,
+    }
+  }
+
+  /**
+   * 重命名列操作
+   */
+  private async actionRenameColumn(params: {
+    column: string | number
+    newName: string
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    if (!params.newName || params.newName.trim() === '') {
+      throw new Error('新列名不能为空')
+    }
+
+    // 解析列标识
+    let targetColumnIndex = -1
+    let targetColumn: SpreadsheetColumn | undefined
+
+    if (typeof params.column === 'number') {
+      // 列索引
+      if (params.column >= 0 && params.column < this.context.currentSpreadsheet.columns.length) {
+        targetColumnIndex = params.column
+        targetColumn = this.context.currentSpreadsheet.columns[params.column]
+      }
+    } else {
+      // 列key或列名
+      targetColumnIndex = this.context.currentSpreadsheet.columns.findIndex(
+        c => c.key === params.column || c.name === params.column
+      )
+      if (targetColumnIndex >= 0) {
+        targetColumn = this.context.currentSpreadsheet.columns[targetColumnIndex]
+      }
+    }
+
+    if (targetColumnIndex < 0 || !targetColumn) {
+      throw new Error(`找不到列: ${params.column}`)
+    }
+
+    const oldName = targetColumn.name
+    targetColumn.name = params.newName.trim()
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      oldName,
+      newName: targetColumn.name,
+      columnKey: targetColumn.key,
+    }
+  }
+
+  /**
+   * 在指定位置插入行
+   */
+  private async actionInsertRow(params: {
+    index?: number
+    data?: Record<string, any>
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    // 创建新行数据
+    const newRow: SpreadsheetRow = {}
+    for (const col of this.context.currentSpreadsheet.columns) {
+      newRow[col.key] = params.data?.[col.key] ?? params.data?.[col.name] ?? ''
+    }
+
+    // 确定插入位置
+    const insertIndex = params.index ?? this.context.currentSpreadsheet.rows.length
+
+    // 验证索引
+    if (insertIndex < 0 || insertIndex > this.context.currentSpreadsheet.rows.length) {
+      throw new Error(`插入位置超出范围: ${insertIndex}`)
+    }
+
+    // 插入行
+    this.context.currentSpreadsheet.rows.splice(insertIndex, 0, newRow)
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      insertedAt: insertIndex,
+      totalRows: this.context.currentSpreadsheet.rows.length,
+    }
+  }
+
+  /**
+   * 移动行位置
+   */
+  private async actionMoveRow(params: {
+    from: number
+    to: number
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    const rowCount = this.context.currentSpreadsheet.rows.length
+
+    // 验证索引
+    if (params.from < 0 || params.from >= rowCount) {
+      throw new Error(`源行索引超出范围: ${params.from}`)
+    }
+    if (params.to < 0 || params.to >= rowCount) {
+      throw new Error(`目标行索引超出范围: ${params.to}`)
+    }
+
+    if (params.from === params.to) {
+      return { moved: false, message: '源位置和目标位置相同' }
+    }
+
+    // 移动行
+    const [movedRow] = this.context.currentSpreadsheet.rows.splice(params.from, 1)
+    this.context.currentSpreadsheet.rows.splice(params.to, 0, movedRow)
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      moved: true,
+      from: params.from,
+      to: params.to,
+    }
+  }
+
+  /**
+   * 移动列位置
+   */
+  private async actionMoveColumn(params: {
+    from: string | number
+    to: number
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    const columnCount = this.context.currentSpreadsheet.columns.length
+
+    // 解析源列索引
+    let fromIndex: number
+    if (typeof params.from === 'number') {
+      fromIndex = params.from
+    } else {
+      fromIndex = this.context.currentSpreadsheet.columns.findIndex(
+        c => c.key === params.from || c.name === params.from
+      )
+      if (fromIndex < 0) {
+        throw new Error(`找不到列: ${params.from}`)
+      }
+    }
+
+    // 验证索引
+    if (fromIndex < 0 || fromIndex >= columnCount) {
+      throw new Error(`源列索引超出范围: ${fromIndex}`)
+    }
+    if (params.to < 0 || params.to >= columnCount) {
+      throw new Error(`目标列索引超出范围: ${params.to}`)
+    }
+
+    if (fromIndex === params.to) {
+      return { moved: false, message: '源位置和目标位置相同' }
+    }
+
+    // 移动列
+    const [movedColumn] = this.context.currentSpreadsheet.columns.splice(fromIndex, 1)
+    this.context.currentSpreadsheet.columns.splice(params.to, 0, movedColumn)
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      moved: true,
+      columnName: movedColumn.name,
+      from: fromIndex,
+      to: params.to,
+    }
+  }
+
+  /**
+   * 复制行
+   */
+  private async actionDuplicateRow(params: {
+    index: number
+    count?: number
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    const rowCount = this.context.currentSpreadsheet.rows.length
+
+    // 验证索引
+    if (params.index < 0 || params.index >= rowCount) {
+      throw new Error(`行索引超出范围: ${params.index}`)
+    }
+
+    const copyCount = params.count ?? 1
+    if (copyCount < 1) {
+      throw new Error('复制次数必须大于0')
+    }
+
+    // 获取要复制的行
+    const sourceRow = this.context.currentSpreadsheet.rows[params.index]
+
+    // 复制行（深拷贝）
+    for (let i = 0; i < copyCount; i++) {
+      const newRow = { ...sourceRow }
+      this.context.currentSpreadsheet.rows.splice(params.index + 1 + i, 0, newRow)
+    }
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      duplicatedFrom: params.index,
+      copiesCreated: copyCount,
+      totalRows: this.context.currentSpreadsheet.rows.length,
+    }
+  }
+
+  /**
+   * 查找替换
+   */
+  private async actionFindReplace(params: {
+    find: string
+    replace: string
+    column?: string
+    matchCase?: boolean
+    matchWhole?: boolean
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    if (!params.find) {
+      throw new Error('查找内容不能为空')
+    }
+
+    const matchCase = params.matchCase ?? false
+    const matchWhole = params.matchWhole ?? false
+
+    // 确定要搜索的列
+    let columnsToSearch = this.context.currentSpreadsheet.columns
+    if (params.column) {
+      const targetCol = this.context.currentSpreadsheet.columns.find(
+        c => c.key === params.column || c.name === params.column
+      )
+      if (!targetCol) {
+        throw new Error(`找不到列: ${params.column}`)
+      }
+      columnsToSearch = [targetCol]
+    }
+
+    let replaceCount = 0
+
+    // 遍历所有行和列
+    for (const row of this.context.currentSpreadsheet.rows) {
+      for (const col of columnsToSearch) {
+        const cellValue = row[col.key]
+        if (cellValue == null) continue
+
+        const cellStr = String(cellValue)
+        let searchStr = params.find
+        let targetStr = cellStr
+
+        // 处理大小写
+        if (!matchCase) {
+          searchStr = searchStr.toLowerCase()
+          targetStr = targetStr.toLowerCase()
+        }
+
+        // 检查是否匹配
+        let matched = false
+        if (matchWhole) {
+          matched = targetStr === searchStr
+        } else {
+          matched = targetStr.includes(searchStr)
+        }
+
+        if (matched) {
+          // 执行替换
+          if (matchWhole) {
+            row[col.key] = params.replace
+          } else {
+            // 使用正则进行替换以保留原始大小写模式
+            const regex = new RegExp(
+              params.find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+              matchCase ? 'g' : 'gi'
+            )
+            row[col.key] = cellStr.replace(regex, params.replace)
+          }
+          replaceCount++
+        }
+      }
+    }
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      find: params.find,
+      replace: params.replace,
+      replaceCount,
+      column: params.column || '全部列',
+    }
+  }
+
+  /**
+   * 清空列的所有值
+   */
+  private async actionClearColumn(params: { column: string | number }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    // 查找列
+    let targetCol: { key: string; name: string } | undefined
+    if (typeof params.column === 'number') {
+      targetCol = this.context.currentSpreadsheet.columns[params.column]
+    } else {
+      targetCol = this.context.currentSpreadsheet.columns.find(
+        c => c.key === params.column || c.name === params.column
+      )
+    }
+
+    if (!targetCol) {
+      throw new Error(`找不到列: ${params.column}`)
+    }
+
+    // 清空所有行的该列值
+    let clearedCount = 0
+    for (const row of this.context.currentSpreadsheet.rows) {
+      if (row[targetCol.key] !== '' && row[targetCol.key] != null) {
+        row[targetCol.key] = ''
+        clearedCount++
+      }
+    }
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      column: targetCol.name,
+      clearedCount,
+    }
+  }
+
+  /**
+   * 填充列
+   */
+  private async actionFillColumn(params: {
+    column: string | number
+    value?: string
+    pattern?: 'sequence' | 'copy'
+    start?: number
+    sourceColumn?: string
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    // 查找目标列
+    let targetCol: { key: string; name: string } | undefined
+    if (typeof params.column === 'number') {
+      targetCol = this.context.currentSpreadsheet.columns[params.column]
+    } else {
+      targetCol = this.context.currentSpreadsheet.columns.find(
+        c => c.key === params.column || c.name === params.column
+      )
+    }
+
+    if (!targetCol) {
+      throw new Error(`找不到列: ${params.column}`)
+    }
+
+    let filledCount = 0
+
+    if (params.pattern === 'sequence') {
+      // 序号填充
+      const start = params.start ?? 1
+      for (let i = 0; i < this.context.currentSpreadsheet.rows.length; i++) {
+        this.context.currentSpreadsheet.rows[i][targetCol.key] = start + i
+        filledCount++
+      }
+    } else if (params.pattern === 'copy' && params.sourceColumn) {
+      // 复制另一列
+      const sourceCol = this.context.currentSpreadsheet.columns.find(
+        c => c.key === params.sourceColumn || c.name === params.sourceColumn
+      )
+      if (!sourceCol) {
+        throw new Error(`找不到源列: ${params.sourceColumn}`)
+      }
+      for (const row of this.context.currentSpreadsheet.rows) {
+        row[targetCol.key] = row[sourceCol.key]
+        filledCount++
+      }
+    } else if (params.value !== undefined) {
+      // 固定值填充
+      for (const row of this.context.currentSpreadsheet.rows) {
+        row[targetCol.key] = params.value
+        filledCount++
+      }
+    } else {
+      throw new Error('必须提供 value 或 pattern 参数')
+    }
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      column: targetCol.name,
+      filledCount,
+      pattern: params.pattern || 'value',
+    }
+  }
+
+  /**
+   * 复制列
+   */
+  private async actionCopyColumn(params: {
+    column: string | number
+    newName: string
+    position?: 'after' | 'before' | 'end'
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    // 查找源列
+    let sourceColIndex: number
+    let sourceCol: { key: string; name: string } | undefined
+    if (typeof params.column === 'number') {
+      sourceColIndex = params.column
+      sourceCol = this.context.currentSpreadsheet.columns[sourceColIndex]
+    } else {
+      sourceColIndex = this.context.currentSpreadsheet.columns.findIndex(
+        c => c.key === params.column || c.name === params.column
+      )
+      sourceCol = this.context.currentSpreadsheet.columns[sourceColIndex]
+    }
+
+    if (!sourceCol || sourceColIndex < 0) {
+      throw new Error(`找不到列: ${params.column}`)
+    }
+
+    // 生成新列 key
+    const newKey = `col_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`
+    const newColumn = {
+      key: newKey,
+      name: params.newName,
+    }
+
+    // 确定插入位置
+    const position = params.position || 'after'
+    let insertIndex: number
+    if (position === 'after') {
+      insertIndex = sourceColIndex + 1
+    } else if (position === 'before') {
+      insertIndex = sourceColIndex
+    } else {
+      insertIndex = this.context.currentSpreadsheet.columns.length
+    }
+
+    // 插入新列
+    this.context.currentSpreadsheet.columns.splice(insertIndex, 0, newColumn)
+
+    // 复制数据
+    for (const row of this.context.currentSpreadsheet.rows) {
+      row[newKey] = row[sourceCol.key]
+    }
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      sourceColumn: sourceCol.name,
+      newColumn: params.newName,
+      position,
+      insertIndex,
+    }
+  }
+
+  /**
+   * 交换两列位置
+   */
+  private async actionSwapColumns(params: {
+    column1: string | number
+    column2: string | number
+  }) {
+    if (!this.context.currentSpreadsheet) {
+      throw new Error('没有打开的表格')
+    }
+
+    // 查找第一列
+    let index1: number
+    if (typeof params.column1 === 'number') {
+      index1 = params.column1
+    } else {
+      index1 = this.context.currentSpreadsheet.columns.findIndex(
+        c => c.key === params.column1 || c.name === params.column1
+      )
+    }
+
+    // 查找第二列
+    let index2: number
+    if (typeof params.column2 === 'number') {
+      index2 = params.column2
+    } else {
+      index2 = this.context.currentSpreadsheet.columns.findIndex(
+        c => c.key === params.column2 || c.name === params.column2
+      )
+    }
+
+    if (index1 < 0 || index1 >= this.context.currentSpreadsheet.columns.length) {
+      throw new Error(`找不到列: ${params.column1}`)
+    }
+    if (index2 < 0 || index2 >= this.context.currentSpreadsheet.columns.length) {
+      throw new Error(`找不到列: ${params.column2}`)
+    }
+
+    if (index1 === index2) {
+      return { swapped: false, message: '两列相同，无需交换' }
+    }
+
+    // 交换列位置
+    const col1 = this.context.currentSpreadsheet.columns[index1]
+    const col2 = this.context.currentSpreadsheet.columns[index2]
+    this.context.currentSpreadsheet.columns[index1] = col2
+    this.context.currentSpreadsheet.columns[index2] = col1
+
+    await this.saveCurrentSpreadsheet()
+
+    return {
+      swapped: true,
+      column1: col1.name,
+      column2: col2.name,
+      index1,
+      index2,
+    }
+  }
+
   private async actionSetColumnFormat(params: {
     column: string
     format: ColumnFormat
@@ -1108,6 +1988,62 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
     }
 
     return { data }
+  }
+
+  /**
+   * 执行外部工具
+   */
+  private async actionUseTool(params: {
+    name: string
+    params?: Record<string, any>
+  }) {
+    const result = await this.toolManager.executeToolByName(
+      params.name,
+      params.params || {},
+      this.credentialManager
+    )
+
+    if (!result.success) {
+      throw new Error(result.error || '工具执行失败')
+    }
+
+    // 如果返回的是数组数据，并且当前有表格，尝试将数据添加到表格
+    if (Array.isArray(result.data) && result.data.length > 0 && this.context.currentSpreadsheet) {
+      const columns = this.context.currentSpreadsheet.columns
+
+      const rows: SpreadsheetRow[] = result.data.map(item => {
+        const row: SpreadsheetRow = {}
+        for (const col of columns) {
+          // 尝试匹配列名
+          const value = item[col.name] || item[col.key]
+          if (value !== undefined) {
+            row[col.key] = value
+          }
+        }
+        return row
+      })
+
+      this.context.currentSpreadsheet = this.spreadsheetService.addRows(
+        this.context.currentSpreadsheet,
+        rows
+      )
+
+      await this.saveCurrentSpreadsheet()
+
+      return {
+        toolName: params.name,
+        success: true,
+        fetchedRows: rows.length,
+        executionTime: result.executionTime,
+      }
+    }
+
+    return {
+      toolName: params.name,
+      success: true,
+      data: result.data,
+      executionTime: result.executionTime,
+    }
   }
 
   private async saveCurrentSpreadsheet() {
