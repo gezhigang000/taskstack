@@ -7,11 +7,17 @@ import { pipeline, env } from '@xenova/transformers';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
+import pkg from 'wavefile';
+const { WaveFile } = pkg;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 // 设置模型缓存目录
 env.cacheDir = path.join(process.cwd(), '.cache', 'whisper-models');
+
+// 使用国内镜像源
+env.remoteHost = 'https://hf-mirror.com';
+env.remotePathTemplate = '{model}/resolve/{revision}';
 
 let transcriber = null;
 
@@ -33,15 +39,20 @@ async function loadModel() {
 
 async function transcribe(audioFilePath, language = 'zh') {
   const model = await loadModel();
-
-  // 检查文件是否存在
   await fs.access(audioFilePath);
 
-  // 读取音频文件
-  const audioBuffer = await fs.readFile(audioFilePath);
+  // 读取 WAV 文件
+  const buffer = await fs.readFile(audioFilePath);
+  const wav = new WaveFile(buffer);
 
-  // 执行语音识别
-  const result = await model(audioBuffer, {
+  // 转换为 16kHz 单声道
+  wav.toSampleRate(16000);
+  wav.toMono();
+
+  // 获取 Float32Array 音频数据
+  const audioData = wav.getSamples(false, Float32Array);
+
+  const result = await model(audioData, {
     language,
     task: 'transcribe',
     return_timestamps: false,

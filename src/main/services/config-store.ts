@@ -95,4 +95,26 @@ export class ConfigStore {
   reset(): void {
     this.store.store = defaults
   }
+
+  // 导出配置到JSON文件
+  async exportConfig(filePath: string): Promise<void> {
+    const fs = await import('fs/promises')
+    const config = this.getAll()
+    await fs.writeFile(filePath, JSON.stringify(config, null, 2), 'utf-8')
+  }
+
+  // 从JSON文件导入配置
+  async importConfig(filePath: string): Promise<void> {
+    const fs = await import('fs/promises')
+    const content = await fs.readFile(filePath, 'utf-8')
+    const config = JSON.parse(content) as ConfigSchema
+
+    // 合并导入的配置(保留当前未在导入文件中的配置)
+    this.store.store = { ...this.store.store, ...config }
+  }
+
+  // 获取配置文件路径
+  getConfigPath(): string {
+    return this.store.path
+  }
 }

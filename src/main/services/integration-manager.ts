@@ -392,6 +392,227 @@ export class IntegrationManager {
   }
 
   /**
+   * 获取钉钉部门列表
+   */
+  async getDingTalkDepartments(integrationId: string, deptId?: string): Promise<any[]> {
+    const accessToken = await this.getDingTalkAccessToken(integrationId)
+    const deptIdNum = parseInt(deptId || '1')
+
+    const params = new URLSearchParams({
+      dept_id: deptIdNum.toString(),
+    })
+
+    const response = await fetch(
+      `https://oapi.dingtalk.com/topapi/v2/department/listsub?access_token=${accessToken}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      }
+    )
+
+    const data = (await response.json()) as any
+    console.log('[DingTalk] 获取子部门, parent_id:', deptIdNum, '结果:', JSON.stringify(data))
+
+    if (data.errcode !== 0) {
+      throw new Error(`获取部门列表失败: ${data.errmsg}`)
+    }
+
+    return data.result || []
+  }
+
+  /**
+   * 获取部门用户列表（内部应用）
+   */
+  async getDingTalkDepartmentUsers(integrationId: string, deptId: string): Promise<any[]> {
+    const accessToken = await this.getDingTalkAccessToken(integrationId)
+    const deptIdNum = parseInt(deptId)
+
+    console.log('[DingTalk] 获取部门用户, dept_id:', deptIdNum)
+
+    const params = new URLSearchParams({
+      dept_id: deptIdNum.toString(),
+      cursor: '0',
+      size: '100',
+    })
+
+    const response = await fetch(
+      `https://oapi.dingtalk.com/topapi/v2/user/list?access_token=${accessToken}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      }
+    )
+
+    const data = (await response.json()) as any
+    console.log('[DingTalk] API响应:', JSON.stringify(data))
+
+    if (data.errcode !== 0) {
+      throw new Error(`获取部门用户失败: ${data.errmsg}`)
+    }
+
+    return data.result?.list || []
+  }
+
+  /**
+   * 获取用户详细信息
+   */
+  async getDingTalkUserDetail(integrationId: string, userId: string): Promise<any> {
+    const accessToken = await this.getDingTalkAccessToken(integrationId)
+
+    const params = new URLSearchParams({ userid: userId })
+
+    const response = await fetch(
+      `https://oapi.dingtalk.com/topapi/v2/user/get?access_token=${accessToken}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      }
+    )
+
+    const data = (await response.json()) as any
+    if (data.errcode !== 0) {
+      throw new Error(`获取用户详情失败: ${data.errmsg}`)
+    }
+
+    return data.result
+  }
+
+  /**
+   * 递归获取所有部门（排除无效部门）
+   */
+  private async getAllDepartments(
+    integrationId: string,
+    parentDeptId: string = '1'
+  ): Promise<any[]> {
+    const allDepts: any[] = []
+
+    try {
+      const depts = await this.getDingTalkDepartments(integrationId, parentDeptId)
+      console.log(`[DingTalk] 获取部门 ${parentDeptId} 的子部门数:`, depts.length)
+
+      for (const dept of depts) {
+        // 跳过无效的部门ID（<= 0）
+        if (dept.dept_id <= 0) {
+          console.log('[DingTalk] 跳过无效部门ID:', dept.dept_id)
+          continue
+        }
+
+        allDepts.push(dept)
+
+        // 递归获取子部门
+        const subDepts = await this.getAllDepartments(integrationId, dept.dept_id.toString())
+        allDepts.push(...subDepts)
+      }
+    } catch (error) {
+      console.error(`获取部门 ${parentDeptId} 的子部门失败:`, error)
+    }
+
+    return allDepts
+  }
+
+  /**
+   * 同步钉钉通讯录
+   * 返回: { departments: 部门数据, contacts: 人员数据 }
+   */
+  async syncDingTalkContacts(
+    integrationId: string,
+    deptId?: string,
+    includeSubDept: boolean = true
+  ): Promise<{ departments: any[]; contacts: any[] }> {
+    // 步骤1: 查询所有部门详情（排除dept_id<=0的所有部门及子部门）
+    console.log('[DingTalk] 开始同步通讯录...')
+    const departments: any[] = []
+
+    // 获取根部门信息
+    const rootDeptId = deptId || '1'
+    console.log('[DingTalk] 从根部门开始:', rootDeptId)
+
+    // 递归获取所有子部门
+    if (includeSubDept) {
+      const allDepts = await this.getAllDepartments(integrationId, rootDeptId)
+      departments.push(...allDepts)
+      console.log('[DingTalk] 总共获取部门数:', departments.length)
+    }
+
+    // 步骤4: 根据部门挨个查询部门下的人员信息
+    const contacts: any[] = []
+    const processedUserIds = new Set<string>() // 去重
+
+    // 先处理根部门的用户
+    console.log('[DingTalk] 开始获取根部门用户...')
+    const rootUsers = await this.getDingTalkDepartmentUsers(integrationId, rootDeptId)
+    console.log('[DingTalk] 根部门用户数:', rootUsers.length)
+
+    for (const user of rootUsers) {
+      if (processedUserIds.has(user.userid)) continue
+      processedUserIds.add(user.userid)
+
+      try {
+        const detail = await this.getDingTalkUserDetail(integrationId, user.userid)
+        const contact = {
+          userid: detail.userid,
+          name: detail.name,
+          mobile: detail.mobile || '',
+          email: detail.email || '',
+          job_number: detail.job_number || '',
+          position: detail.title || '',
+          department: detail.dept_id_list?.join(',') || '',
+          hired_date: detail.hired_date ? new Date(detail.hired_date).toLocaleDateString() : '',
+          active: detail.active ? '在职' : '离职',
+        }
+        console.log('[DingTalk] 添加联系人:', contact.name, '部门:', contact.department)
+        contacts.push(contact)
+      } catch (error) {
+        console.error(`获取用户 ${user.userid} 详情失败:`, error)
+      }
+    }
+
+    // 遍历所有部门获取用户
+    for (const dept of departments) {
+      console.log(`[DingTalk] 获取部门 ${dept.name} (${dept.dept_id}) 的用户...`)
+      try {
+        const users = await this.getDingTalkDepartmentUsers(integrationId, dept.dept_id.toString())
+        console.log(`[DingTalk] 部门 ${dept.name} 用户数:`, users.length)
+
+        for (const user of users) {
+          // 去重：同一个用户可能在多个部门
+          if (processedUserIds.has(user.userid)) continue
+          processedUserIds.add(user.userid)
+
+          try {
+            const detail = await this.getDingTalkUserDetail(integrationId, user.userid)
+            const contact = {
+              userid: detail.userid,
+              name: detail.name,
+              mobile: detail.mobile || '',
+              email: detail.email || '',
+              job_number: detail.job_number || '',
+              position: detail.title || '',
+              department: detail.dept_id_list?.join(',') || '',
+              hired_date: detail.hired_date
+                ? new Date(detail.hired_date).toLocaleDateString()
+                : '',
+              active: detail.active ? '在职' : '离职',
+            }
+            console.log('[DingTalk] 添加联系人:', contact.name, '部门:', contact.department)
+            contacts.push(contact)
+          } catch (error) {
+            console.error(`获取用户 ${user.userid} 详情失败:`, error)
+          }
+        }
+      } catch (error) {
+        console.error(`获取部门 ${dept.dept_id} 的用户失败:`, error)
+      }
+    }
+
+    console.log('[DingTalk] 同步完成 - 部门数:', departments.length, '人员数:', contacts.length)
+    return { departments, contacts }
+  }
+
+  /**
    * 测试钉钉连接
    */
   async testDingTalkConnection(integrationId: string): Promise<{ success: boolean; error?: string }> {
@@ -629,5 +850,12 @@ export class IntegrationManager {
     }
 
     return prompt
+  }
+
+  /**
+   * 获取集成配置文件路径
+   */
+  getStorePath(): string {
+    return this.store.path
   }
 }

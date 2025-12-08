@@ -189,4 +189,63 @@ export class CredentialManager {
     this.store.set('credentials', credentials)
     return true
   }
+
+  /**
+   * 导出所有凭据（包含加密值，用于跨设备迁移）
+   */
+  exportAll(): any {
+    const credentials = this.store.get('credentials')
+    // 将 Buffer 转换为 base64 字符串以便 JSON 序列化
+    return credentials.map((cred) => ({
+      ...cred,
+      encryptedValue: cred.encryptedValue.toString('base64'),
+    }))
+  }
+
+  /**
+   * 导入凭据（从导出的数据）
+   */
+  importAll(data: any[]): void {
+    if (!Array.isArray(data)) {
+      throw new Error('导入数据格式错误')
+    }
+
+    const credentials = this.store.get('credentials')
+
+    for (const item of data) {
+      // 将 base64 字符串转换回 Buffer
+      const encryptedValue = Buffer.from(item.encryptedValue, 'base64')
+
+      // 检查是否已存在同名凭据
+      const existing = credentials.find((c) => c.name === item.name)
+
+      if (existing) {
+        // 更新现有凭据
+        existing.encryptedValue = encryptedValue
+        existing.type = item.type
+        existing.metadata = item.metadata
+      } else {
+        // 添加新凭据
+        const newCredential: StoredCredential = {
+          id: item.id || `cred_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+          name: item.name,
+          type: item.type,
+          encryptedValue,
+          metadata: item.metadata,
+          createdAt: item.createdAt || Date.now(),
+          lastUsedAt: item.lastUsedAt,
+        }
+        credentials.push(newCredential)
+      }
+    }
+
+    this.store.set('credentials', credentials)
+  }
+
+  /**
+   * 获取凭据配置文件路径
+   */
+  getStorePath(): string {
+    return this.store.path
+  }
 }

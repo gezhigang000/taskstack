@@ -427,4 +427,11 @@ export class ToolManager {
 
     return prompt
   }
+
+  /**
+   * 获取工具配置文件路径
+   */
+  getStorePath(): string {
+    return this.store.path
+  }
 }

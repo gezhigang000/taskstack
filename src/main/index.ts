@@ -13,6 +13,7 @@ import { WhisperService } from './services/whisper-service'
 import { CredentialManager } from './services/credential-manager'
 import { ToolManager } from './services/tool-manager'
 import { IntegrationManager } from './services/integration-manager'
+import { UnifiedConfigManager } from './services/unified-config-manager'
 import { getLogger } from './services/logger'
 
 let mainWindow: BrowserWindow | null = null
@@ -27,6 +28,12 @@ const exportService = new ExportService()
 const credentialManager = new CredentialManager()
 const toolManager = new ToolManager()
 const integrationManager = new IntegrationManager()
+const unifiedConfigManager = new UnifiedConfigManager(
+  configStore,
+  toolManager,
+  integrationManager,
+  credentialManager
+)
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -220,6 +227,53 @@ ipcMain.handle('config:set', (_event, key, value) => {
   if (key === 'ai' || key.startsWith('ai.')) {
     reinitAIService()
   }
+})
+
+// ============ IPC 处理器 - 统一配置管理 ============
+
+ipcMain.handle('config:export', async (_event, filePath?: string, includeCredentials: boolean = false) => {
+  try {
+    const exportPath = filePath || unifiedConfigManager.getDefaultExportPath()
+    await unifiedConfigManager.exportAllConfig(exportPath, includeCredentials)
+    return { success: true, path: exportPath }
+  } catch (error: any) {
+    console.error('导出配置失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('config:import', async (_event, filePath: string, importCredentials: boolean = false) => {
+  try {
+    await unifiedConfigManager.importAllConfig(filePath, importCredentials)
+    // 重新初始化 AI 服务以应用新配置
+    reinitAIService()
+    return { success: true }
+  } catch (error: any) {
+    console.error('导入配置失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('config:getPaths', () => {
+  return unifiedConfigManager.getConfigPaths()
+})
+
+ipcMain.handle('config:selectExportPath', async () => {
+  const result = await dialog.showSaveDialog({
+    title: '导出配置文件',
+    defaultPath: unifiedConfigManager.getDefaultExportPath(),
+    filters: [{ name: 'JSON Files', extensions: ['json'] }],
+  })
+  return result.canceled ? null : result.filePath
+})
+
+ipcMain.handle('config:selectImportPath', async () => {
+  const result = await dialog.showOpenDialog({
+    title: '导入配置文件',
+    filters: [{ name: 'JSON Files', extensions: ['json'] }],
+    properties: ['openFile'],
+  })
+  return result.canceled ? null : result.filePaths[0]
 })
 
 // ============ IPC 处理器 - 项目相关 ============

@@ -60,6 +60,11 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
   // 日志查看器状态
   const [showLogViewer, setShowLogViewer] = useState(false)
 
+  // 配置导入导出状态
+  const [includeCredentials, setIncludeCredentials] = useState(false)
+  const [exportingConfig, setExportingConfig] = useState(false)
+  const [importingConfig, setImportingConfig] = useState(false)
+
   // 加载本地模型列表
   useEffect(() => {
     const loadModels = async () => {
@@ -107,6 +112,60 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
 
   const handleOpenInFinder = () => {
     window.taskstack.data.openInFinder()
+  }
+
+  // 配置导出
+  const handleExportConfig = async () => {
+    setExportingConfig(true)
+    try {
+      const filePath = await window.taskstack.config.selectExportPath()
+      if (filePath) {
+        const result = await window.taskstack.config.export(filePath, includeCredentials)
+        if (result.success) {
+          alert(`配置已导出到: ${result.path}`)
+        } else {
+          alert(`导出失败: ${result.error}`)
+        }
+      }
+    } catch (error: any) {
+      console.error('导出配置失败:', error)
+      alert(`导出失败: ${error.message}`)
+    } finally {
+      setExportingConfig(false)
+    }
+  }
+
+  // 配置导入
+  const handleImportConfig = async () => {
+    setImportingConfig(true)
+    try {
+      const filePath = await window.taskstack.config.selectImportPath()
+      if (filePath) {
+        const result = await window.taskstack.config.import(filePath, includeCredentials)
+        if (result.success) {
+          alert('配置导入成功!部分配置需要重启应用后生效')
+          // 重新加载配置显示
+          const ai = await window.taskstack.config.get('ai')
+          if (ai) {
+            setSettings({
+              ollamaModel: ai.ollama?.defaultModel || 'llama3.2',
+              openaiKey: ai.openai?.apiKey || '',
+              claudeKey: ai.claude?.apiKey || '',
+              qwenKey: ai.qwen?.apiKey || '',
+              deepseekKey: ai.deepseek?.apiKey || '',
+              defaultProvider: ai.defaultProvider || 'ollama',
+            })
+          }
+        } else {
+          alert(`导入失败: ${result.error}`)
+        }
+      }
+    } catch (error: any) {
+      console.error('导入配置失败:', error)
+      alert(`导入失败: ${error.message}`)
+    } finally {
+      setImportingConfig(false)
+    }
   }
 
   // 加载已保存的配置
@@ -420,6 +479,48 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   >
                     导出数据
                   </button>
+                </div>
+
+                {/* 配置导入导出 */}
+                <div className="p-4 bg-paper-300 rounded-lg">
+                  <h3 className="text-sm font-medium text-ink-700 mb-3">配置迁移</h3>
+                  <p className="text-xs text-ink-500 mb-3">
+                    导出或导入所有配置(AI、工具、集成等)，方便跨设备迁移
+                  </p>
+
+                  {/* 凭证选项 */}
+                  <div className="mb-4">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeCredentials}
+                        onChange={(e) => setIncludeCredentials(e.target.checked)}
+                        className="w-4 h-4 rounded border-paper-500 text-primary-600 focus:ring-primary-400"
+                      />
+                      <span className="text-sm text-ink-600">包含 API 密钥和凭证</span>
+                    </label>
+                    <p className="text-xs text-ink-400 ml-6 mt-1">
+                      勾选后将包含敏感信息，请妥善保管导出文件
+                    </p>
+                  </div>
+
+                  {/* 操作按钮 */}
+                  <div className="flex gap-2">
+                    <button
+                      onClick={handleExportConfig}
+                      disabled={exportingConfig}
+                      className="flex-1 px-4 py-2 bg-primary-600 hover:bg-primary-500 disabled:bg-paper-400 disabled:text-ink-400 rounded-lg text-sm font-medium text-white transition-colors"
+                    >
+                      {exportingConfig ? '导出中...' : '导出配置'}
+                    </button>
+                    <button
+                      onClick={handleImportConfig}
+                      disabled={importingConfig}
+                      className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-paper-400 disabled:text-ink-400 rounded-lg text-sm font-medium text-white transition-colors"
+                    >
+                      {importingConfig ? '导入中...' : '导入配置'}
+                    </button>
+                  </div>
                 </div>
               </div>
             )}

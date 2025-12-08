@@ -28,6 +28,13 @@ const aiAPI = {
 const configAPI = {
   get: (key: string) => ipcRenderer.invoke('config:get', key),
   set: (key: string, value: any) => ipcRenderer.invoke('config:set', key, value),
+  export: (filePath?: string, includeCredentials?: boolean) =>
+    ipcRenderer.invoke('config:export', filePath, includeCredentials),
+  import: (filePath: string, importCredentials?: boolean) =>
+    ipcRenderer.invoke('config:import', filePath, importCredentials),
+  getPaths: () => ipcRenderer.invoke('config:getPaths'),
+  selectExportPath: () => ipcRenderer.invoke('config:selectExportPath'),
+  selectImportPath: () => ipcRenderer.invoke('config:selectImportPath'),
 }
 
 // 项目 API

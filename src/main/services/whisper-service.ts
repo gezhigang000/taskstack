@@ -116,9 +116,9 @@ export class WhisperService {
    */
   async isModelCached(): Promise<boolean> {
     try {
-      await fs.access(this.cacheDir)
-      const files = await fs.readdir(this.cacheDir)
-      return files.length > 0
+      const modelPath = path.join(this.cacheDir, 'Xenova', 'whisper-tiny')
+      await fs.access(modelPath)
+      return true
     } catch {
       return false
     }

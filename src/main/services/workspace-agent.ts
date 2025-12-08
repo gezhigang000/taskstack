@@ -384,12 +384,14 @@ ${pythonEnabled ? '5. 使用 Python/pandas 进行高级数据分析\n6. 执行�
 - import_from_upload: 从上传文件导入 { "fileId": "文件ID", "sheetName": "工作表名" }
 - get_uploaded_file: 获取上传文件的完整内容 { "fileId": "文件ID" }
 - fetch_api_data: 获取API数据 { "url": "API地址", "method": "GET|POST", "headers": {} }
+- sync_dingtalk_contacts: 同步钉钉通讯录 { "deptId": "部门ID(可选,不填则同步全部)", "includeSubDept": true }
+  说明: 从钉钉获取企业通讯录数据并自动创建表格填充。这是内置数据同步指令，直接调用此action即可
 - use_tool: 调用已配置的外部工具 { "name": "工具名称", "params": { "参数名": "参数值" } }
   说明: 调用用户预先配置的 HTTP 接口或数据连接器获取外部数据
 ${this.toolManager.generateToolsPrompt()}
 ${this.integrationManager.generateIntegrationsPrompt()}
 ### 消息发送操作（第三方集成）
-- send_dingtalk: 通过钉钉发送工作通知消息 { "recipient": "收件人姓名", "content": "消息内容", "title": "标题(可选)" }
+- send_dingtalk: 通过钉钉发送工作通知消息 { "recipient": "���件人姓名", "content": "消息内容", "title": "标题(可选)" }
   说明: 向指定钉钉用户发送工作通知，recipient 填写用户姓名，系统会自动搜索匹配
 - send_feishu: 通过飞书发送消息 { "recipient": "收件人姓名", "content": "消息内容", "title": "标题(可选)" }
   说明: 向指定飞书用户发送消息，recipient 填写用户姓名，系统会自动搜索匹配
@@ -788,6 +790,13 @@ ${pythonEnabled ? `
             recipient: p.recipient as string,
             content: p.content as string,
             title: p.title as string | undefined,
+          })
+          break
+
+        case 'sync_dingtalk_contacts':
+          action.result = await this.actionSyncDingTalkContacts({
+            deptId: p.deptId as string | undefined,
+            includeSubDept: p.includeSubDept !== false,
           })
           break
 
@@ -2108,9 +2117,15 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       throw new Error(result.error || '工具执行失败')
     }
 
+    console.log('[actionUseTool] 工具返回数据类型:', Array.isArray(result.data) ? 'Array' : typeof result.data)
+    console.log('[actionUseTool] 数据长度:', Array.isArray(result.data) ? result.data.length : 'N/A')
+    console.log('[actionUseTool] 当前表格:', this.context.currentSpreadsheet ? '存在' : '不存在')
+
     // 如果返回的是数组数据，并且当前有表格，尝试将数据添加到表格
     if (Array.isArray(result.data) && result.data.length > 0 && this.context.currentSpreadsheet) {
       const columns = this.context.currentSpreadsheet.columns
+      console.log('[actionUseTool] 表格列:', columns.map(c => c.key).join(', '))
+      console.log('[actionUseTool] 数据字段示例:', Object.keys(result.data[0]).join(', '))
 
       const rows: SpreadsheetRow[] = result.data.map(item => {
         const row: SpreadsheetRow = {}
@@ -2123,6 +2138,9 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
         }
         return row
       })
+
+      console.log('[actionUseTool] 映射后的行数:', rows.length)
+      console.log('[actionUseTool] 第一行数据:', JSON.stringify(rows[0]))
 
       this.context.currentSpreadsheet = this.spreadsheetService.addRows(
         this.context.currentSpreadsheet,
@@ -2144,6 +2162,104 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       success: true,
       data: result.data,
       executionTime: result.executionTime,
+    }
+  }
+
+  /**
+   * 同步钉钉通讯录
+   */
+  private async actionSyncDingTalkContacts(params: {
+    deptId?: string
+    includeSubDept: boolean
+  }) {
+    const integration = this.integrationManager.getIntegrationByPlatform('dingtalk')
+    if (!integration) {
+      throw new Error('未配置钉钉集成，请在设置中添加钉钉集成配置')
+    }
+
+    // 获取部门和通讯录数据
+    const { departments, contacts } = await this.integrationManager.syncDingTalkContacts(
+      integration.id,
+      params.deptId,
+      params.includeSubDept
+    )
+
+    // 步骤2&3: 创建钉钉部门表并写入数据
+    if (departments.length > 0) {
+      const deptColumns: SpreadsheetColumn[] = [
+        { key: 'dept_id', name: '部门ID', type: 'text' },
+        { key: 'name', name: '部门名称', type: 'text' },
+        { key: 'parent_id', name: '父部门ID', type: 'text' },
+      ]
+
+      // 查找已存在的钉钉部门表
+      const allDocs = await this.projectService.listDocuments(
+        this.context.currentProjectId || ''
+      )
+      const existingDeptDocs = allDocs.filter((doc: any) => doc.name.startsWith('钉钉部门'))
+
+      let deptTableName = '钉钉部门'
+      if (existingDeptDocs.length > 0) {
+        deptTableName = `钉钉部门(${existingDeptDocs.length + 1})`
+      }
+
+      await this.actionCreateSpreadsheet({
+        name: deptTableName,
+        columns: deptColumns,
+      })
+
+      if (this.context.currentSpreadsheet) {
+        this.context.currentSpreadsheet = this.spreadsheetService.addRows(
+          this.context.currentSpreadsheet,
+          departments
+        )
+        await this.saveCurrentSpreadsheet()
+      }
+    }
+
+    // 步骤5&6: 创建钉钉通讯录表并写入数据
+    const contactColumns: SpreadsheetColumn[] = [
+      { key: 'name', name: '姓名', type: 'text' },
+      { key: 'mobile', name: '手机号', type: 'text' },
+      { key: 'email', name: '邮箱', type: 'text' },
+      { key: 'job_number', name: '工号', type: 'text' },
+      { key: 'position', name: '职位', type: 'text' },
+      { key: 'department', name: '部门', type: 'text' },
+      { key: 'hired_date', name: '入职日期', type: 'text' },
+      { key: 'active', name: '状态', type: 'text' },
+    ]
+
+    // 查找已存在的钉钉通讯录表
+    const allContactDocs = await this.projectService.listDocuments(
+      this.context.currentProjectId || ''
+    )
+    const existingContactDocs = allContactDocs.filter((doc: any) =>
+      doc.name.startsWith('钉钉通讯录')
+    )
+
+    let contactTableName = '钉钉通讯录'
+    if (existingContactDocs.length > 0) {
+      contactTableName = `钉钉通讯录(${existingContactDocs.length + 1})`
+    }
+
+    await this.actionCreateSpreadsheet({
+      name: contactTableName,
+      columns: contactColumns,
+    })
+
+    if (this.context.currentSpreadsheet) {
+      this.context.currentSpreadsheet = this.spreadsheetService.addRows(
+        this.context.currentSpreadsheet,
+        contacts
+      )
+      await this.saveCurrentSpreadsheet()
+    }
+
+    return {
+      success: true,
+      departmentsCount: departments.length,
+      contactsCount: contacts.length,
+      message: `成功同步 ${departments.length} 个部门, ${contacts.length} 条通讯录数据`,
     }
   }
 
