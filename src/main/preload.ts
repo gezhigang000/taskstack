@@ -228,6 +228,29 @@ const integrationsAPI = {
     ipcRenderer.invoke('integrations:sendDingTalkMessage', params),
 }
 
+// 日志 API
+const loggerAPI = {
+  getLogs: (limit?: number) => ipcRenderer.invoke('logger:getLogs', limit),
+  clearLogs: () => ipcRenderer.invoke('logger:clearLogs'),
+  getLogPath: () => ipcRenderer.invoke('logger:getLogPath'),
+}
+
+// 配置同步 API
+const syncAPI = {
+  setup: (provider: string, config: any) => ipcRenderer.invoke('sync:setup', provider, config),
+  testConnection: (config?: any, provider?: string) => ipcRenderer.invoke('sync:testConnection', config, provider),
+  syncNow: (includeCredentials?: boolean) => ipcRenderer.invoke('sync:now', includeCredentials),
+  pull: (importCredentials?: boolean) => ipcRenderer.invoke('sync:pull', importCredentials),
+  disconnect: () => ipcRenderer.invoke('sync:disconnect'),
+  getHistory: () => ipcRenderer.invoke('sync:getHistory'),
+  selectFolder: () => ipcRenderer.invoke('sync:selectFolder'),
+}
+
+// 通用 API (用于兼容性)
+const apiAPI = {
+  invoke: (channel: string, ...args: any[]) => ipcRenderer.invoke(channel, ...args),
+}
+
 // 暴露到渲染进程
 contextBridge.exposeInMainWorld('taskstack', {
   ai: aiAPI,
@@ -247,7 +270,12 @@ contextBridge.exposeInMainWorld('taskstack', {
   credentials: credentialsAPI,
   tools: toolsAPI,
   integrations: integrationsAPI,
+  logger: loggerAPI,
+  sync: syncAPI,
 })
+
+// 兼容性: 暴露 window.api
+contextBridge.exposeInMainWorld('api', apiAPI)
 
 // TypeScript 类型声明
 declare global {
@@ -270,6 +298,9 @@ declare global {
       credentials: typeof credentialsAPI
       tools: typeof toolsAPI
       integrations: typeof integrationsAPI
+      logger: typeof loggerAPI
+      sync: typeof syncAPI
     }
+    api: typeof apiAPI
   }
 }

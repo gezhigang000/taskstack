@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react'
 import { LogViewerModal } from './LogViewerModal'
+import { SyncSettings } from './SyncSettings'
 
 interface SettingsModalProps {
   onClose: () => void
 }
 
-type Tab = 'ai' | 'general' | 'about'
+type Tab = 'ai' | 'general' | 'sync' | 'about'
 
 interface UploadedFile {
   name: string
@@ -212,6 +213,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
   const tabs: { id: Tab; label: string }[] = [
     { id: 'ai', label: 'AI 设置' },
     { id: 'general', label: '通用' },
+    { id: 'sync', label: '配置同步' },
     { id: 'about', label: '关于' },
   ]
 
@@ -373,6 +375,10 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   </div>
                 </div>
               </div>
+            )}
+
+            {activeTab === 'sync' && (
+              <SyncSettings />
             )}
 
             {activeTab === 'general' && (

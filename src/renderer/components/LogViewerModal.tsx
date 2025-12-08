@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import type { LogEntry } from '../../main/services/logger'
 
 interface LogViewerModalProps {
@@ -12,6 +12,14 @@ export function LogViewerModal({ isOpen, onClose }: LogViewerModalProps) {
   const [filter, setFilter] = useState<string>('')
   const [levelFilter, setLevelFilter] = useState<string>('all')
   const [logPath, setLogPath] = useState<string>('')
+  const logContainerRef = useRef<HTMLDivElement>(null)
+
+  // 滚动到底部
+  const scrollToBottom = () => {
+    if (logContainerRef.current) {
+      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight
+    }
+  }
 
   useEffect(() => {
     if (isOpen) {
@@ -19,6 +27,11 @@ export function LogViewerModal({ isOpen, onClose }: LogViewerModalProps) {
       loadLogPath()
     }
   }, [isOpen])
+
+  // 当日志内容变化时自动滚动到底部
+  useEffect(() => {
+    scrollToBottom()
+  }, [logs, levelFilter, filter])
 
   const loadLogs = async () => {
     setLoading(true)
@@ -69,18 +82,18 @@ export function LogViewerModal({ isOpen, onClose }: LogViewerModalProps) {
   if (!isOpen) return null
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-      <div className="bg-white rounded-lg shadow-xl w-[90vw] h-[90vh] flex flex-col">
+    <div className="fixed inset-0 bg-ink-900/40 flex items-center justify-center z-50">
+      <div className="bg-paper-100 rounded-2xl w-[90vw] max-w-[1200px] h-[85vh] overflow-hidden shadow-2xl border border-paper-400 flex flex-col">
         {/* 头部 */}
-        <div className="flex items-center justify-between p-4 border-b">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-paper-400">
           <div>
-            <h2 className="text-lg font-semibold">运行日志</h2>
-            <p className="text-xs text-gray-500 mt-1">
+            <h2 className="text-lg font-medium text-ink-800">运行日志</h2>
+            <p className="text-xs text-ink-500 mt-1">
               日志文件: {logPath}
               {logPath && (
                 <button
                   onClick={handleCopyPath}
-                  className="ml-2 text-blue-600 hover:text-blue-700"
+                  className="ml-2 text-primary-600 hover:text-primary-700 transition-colors"
                 >
                   复制路径
                 </button>
@@ -89,27 +102,27 @@ export function LogViewerModal({ isOpen, onClose }: LogViewerModalProps) {
           </div>
           <button
             onClick={onClose}
-            className="text-gray-500 hover:text-gray-700"
+            className="p-1 rounded-lg hover:bg-paper-300 transition-colors text-ink-600"
           >
-            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
             </svg>
           </button>
         </div>
 
         {/* 过滤器 */}
-        <div className="flex items-center gap-4 p-4 border-b">
+        <div className="flex items-center gap-3 px-6 py-3 border-b border-paper-400 bg-paper-200">
           <input
             type="text"
             placeholder="搜索日志..."
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            className="flex-1 px-3 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="flex-1 bg-paper-100 border border-paper-500 rounded-lg px-3 py-2 text-sm text-ink-700 placeholder-ink-400 focus:outline-none focus:border-primary-400 transition-colors"
           />
           <select
             value={levelFilter}
             onChange={(e) => setLevelFilter(e.target.value)}
-            className="px-3 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="bg-paper-100 border border-paper-500 rounded-lg px-3 py-2 text-sm text-ink-700 focus:outline-none focus:border-primary-400 transition-colors"
           >
             <option value="all">全部级别</option>
             <option value="debug">调试</option>
@@ -119,42 +132,42 @@ export function LogViewerModal({ isOpen, onClose }: LogViewerModalProps) {
           </select>
           <button
             onClick={loadLogs}
-            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+            className="px-4 py-2 bg-primary-600 hover:bg-primary-500 text-white rounded-lg text-sm font-medium transition-colors"
           >
             刷新
           </button>
           <button
             onClick={handleClearLogs}
-            className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700"
+            className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white rounded-lg text-sm font-medium transition-colors"
           >
             清空日志
           </button>
         </div>
 
         {/* 日志列表 */}
-        <div className="flex-1 overflow-auto p-4 bg-gray-50">
+        <div ref={logContainerRef} className="flex-1 overflow-auto p-4 bg-paper-200">
           {loading ? (
             <div className="flex items-center justify-center h-full">
-              <div className="text-sm text-gray-500">加载中...</div>
+              <div className="text-sm text-ink-500">加载中...</div>
             </div>
           ) : filteredLogs.length === 0 ? (
             <div className="flex items-center justify-center h-full">
-              <div className="text-sm text-gray-500">暂无日志</div>
+              <div className="text-sm text-ink-500">暂无日志</div>
             </div>
           ) : (
-            <div className="space-y-1.5 text-[11px]">
+            <div className="space-y-2">
               {filteredLogs.map((log, index) => (
                 <div
                   key={index}
-                  className={`p-2 rounded border ${
+                  className={`p-3 rounded-lg border ${
                     log.level === 'error' ? 'bg-red-50 border-red-200' :
                     log.level === 'warn' ? 'bg-yellow-50 border-yellow-200' :
                     log.level === 'info' ? 'bg-blue-50 border-blue-200' :
-                    'bg-gray-50 border-gray-200'
+                    'bg-paper-100 border-paper-400'
                   }`}
                 >
                   <div className="flex items-start gap-2 font-mono">
-                    <span className="text-gray-500 whitespace-nowrap text-[10px]">
+                    <span className="text-ink-500 whitespace-nowrap text-xs">
                       {new Date(log.timestamp).toLocaleString('zh-CN', {
                         year: 'numeric',
                         month: '2-digit',
@@ -164,19 +177,19 @@ export function LogViewerModal({ isOpen, onClose }: LogViewerModalProps) {
                         second: '2-digit'
                       })}
                     </span>
-                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold whitespace-nowrap ${
+                    <span className={`px-2 py-0.5 rounded text-xs font-medium whitespace-nowrap ${
                       log.level === 'error' ? 'bg-red-200 text-red-800' :
                       log.level === 'warn' ? 'bg-yellow-200 text-yellow-800' :
                       log.level === 'info' ? 'bg-blue-200 text-blue-800' :
-                      'bg-gray-200 text-gray-800'
+                      'bg-paper-300 text-ink-700'
                     }`}>
                       {log.level.toUpperCase()}
                     </span>
-                    <span className="text-purple-600 whitespace-nowrap text-[10px]">[{log.category}]</span>
-                    <span className="flex-1 text-[11px]">{log.message}</span>
+                    <span className="text-primary-600 whitespace-nowrap text-xs">[{log.category}]</span>
+                    <span className="flex-1 text-sm text-ink-700">{log.message}</span>
                   </div>
                   {log.data && (
-                    <pre className="mt-1.5 p-1.5 bg-white rounded text-[10px] overflow-x-auto font-mono">
+                    <pre className="mt-2 p-2 bg-paper-100 rounded text-xs overflow-x-auto font-mono text-ink-600 border border-paper-400">
                       {JSON.stringify(log.data, null, 2)}
                     </pre>
                   )}
@@ -187,8 +200,10 @@ export function LogViewerModal({ isOpen, onClose }: LogViewerModalProps) {
         </div>
 
         {/* 底部统计 */}
-        <div className="p-4 border-t bg-gray-50 text-sm text-gray-600">
-          共 {logs.length} 条日志，显示 {filteredLogs.length} 条
+        <div className="px-6 py-3 border-t border-paper-400 bg-paper-200">
+          <div className="text-sm text-ink-600">
+            共 {logs.length} 条日志，显示 {filteredLogs.length} 条
+          </div>
         </div>
       </div>
     </div>

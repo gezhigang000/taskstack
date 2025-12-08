@@ -14,6 +14,7 @@ import { CredentialManager } from './services/credential-manager'
 import { ToolManager } from './services/tool-manager'
 import { IntegrationManager } from './services/integration-manager'
 import { UnifiedConfigManager } from './services/unified-config-manager'
+import { SyncService } from './services/sync-service'
 import { getLogger } from './services/logger'
 
 let mainWindow: BrowserWindow | null = null
@@ -34,6 +35,7 @@ const unifiedConfigManager = new UnifiedConfigManager(
   integrationManager,
   credentialManager
 )
+const syncService = new SyncService()
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -1009,6 +1011,169 @@ ipcMain.handle('logger:getLogPath', async () => {
   } catch (error: any) {
     console.error('获取日志路径失败:', error)
     throw new Error(`获取日志路径失败: ${error.message}`)
+  }
+})
+
+// ============ 配置同步 ============
+
+ipcMain.handle('sync:setup', async (_event, provider: string, config: any) => {
+  try {
+    if (provider === 'baidu') {
+      syncService.setupBaidu(config.syncFolder || config)
+    } else if (provider === 'email') {
+      syncService.setupEmail(
+        config.email,
+        config.smtpHost,
+        config.smtpPort,
+        config.imapHost,
+        config.imapPort,
+        config.password
+      )
+    } else if (provider === 'github') {
+      syncService.setupGithub(config.token || config)
+    } else if (provider === 'gitee') {
+      syncService.setupGitee(config.token || config)
+    }
+    return { success: true }
+  } catch (error: any) {
+    console.error('配置同步服务失败:', error)
+    throw new Error(`配置同步服务失败: ${error.message}`)
+  }
+})
+
+ipcMain.handle('sync:testConnection', async (_event, config?: any, provider?: string) => {
+  try {
+    if (config && provider) {
+      if (provider === 'baidu') {
+        syncService.setupBaidu(config.syncFolder || config)
+      } else if (provider === 'email') {
+        syncService.setupEmail(
+          config.email,
+          config.smtpHost,
+          config.smtpPort,
+          config.imapHost,
+          config.imapPort,
+          config.password
+        )
+      } else if (provider === 'github') {
+        syncService.setupGithub(config.token || config)
+      } else if (provider === 'gitee') {
+        syncService.setupGitee(config.token || config)
+      }
+    }
+    return await syncService.testConnection()
+  } catch (error: any) {
+    console.error('测试同步连接失败:', error)
+    return { connected: false, provider: syncService.getProviderType(), error: error.message }
+  }
+})
+
+ipcMain.handle('sync:now', async (_event, includeCredentials: boolean = true) => {
+  try {
+    // 导出配置到内存
+    const config = {
+      version: '1.0.0',
+      exportedAt: Date.now(),
+      ai: configStore.get('ai'),
+      ui: configStore.get('ui'),
+      features: configStore.get('features'),
+      tools: toolManager.listTools(),
+      integrations: integrationManager.listIntegrations(),
+      credentials: includeCredentials ? credentialManager.exportAll() : undefined,
+    }
+    await syncService.uploadConfig(config as any)
+    return { success: true }
+  } catch (error: any) {
+    console.error('同步配置失败:', error)
+    throw new Error(`同步配置失败: ${error.message}`)
+  }
+})
+
+ipcMain.handle('sync:pull', async (_event, importCredentials: boolean = true) => {
+  try {
+    const config = await syncService.downloadConfig()
+    if (config) {
+      // 导入配置
+      if (config.ai) configStore.set('ai', config.ai)
+      if (config.ui) configStore.set('ui', config.ui)
+      if (config.features) configStore.set('features', config.features)
+
+      // 导入工具
+      if (config.tools && Array.isArray(config.tools)) {
+        for (const tool of config.tools) {
+          const existing = toolManager.getTool(tool.id)
+          if (existing) {
+            toolManager.updateTool(tool.id, tool)
+          } else {
+            const { id, createdAt, updatedAt, ...toolData } = tool
+            toolManager.createTool(toolData)
+          }
+        }
+      }
+
+      // 导入集成
+      if (config.integrations && Array.isArray(config.integrations)) {
+        for (const integration of config.integrations) {
+          const existing = integrationManager.getIntegration(integration.id)
+          if (existing) {
+            integrationManager.updateIntegration(integration.id, integration)
+          } else {
+            const { id, createdAt, updatedAt, ...integrationData } = integration
+            integrationManager.createIntegration(integrationData)
+          }
+        }
+      }
+
+      // 导入凭证
+      if (importCredentials && config.credentials) {
+        credentialManager.importAll(config.credentials)
+      }
+
+      return { success: true }
+    }
+    return { success: false, error: '没有找到云端配置' }
+  } catch (error: any) {
+    console.error('拉取配置失败:', error)
+    throw new Error(`拉取配置失败: ${error.message}`)
+  }
+})
+
+ipcMain.handle('sync:disconnect', async () => {
+  try {
+    syncService.disconnect()
+    return { success: true }
+  } catch (error: any) {
+    console.error('断开同步连接失败:', error)
+    throw new Error(`断开同步连接失败: ${error.message}`)
+  }
+})
+
+ipcMain.handle('sync:getHistory', async () => {
+  try {
+    return await syncService.getHistory()
+  } catch (error: any) {
+    console.error('获取同步历史失败:', error)
+    throw new Error(`获取同步历史失败: ${error.message}`)
+  }
+})
+
+ipcMain.handle('sync:selectFolder', async () => {
+  try {
+    const { dialog } = await import('electron')
+    const result = await dialog.showOpenDialog({
+      properties: ['openDirectory'],
+      title: '选择百度网盘同步文件夹',
+      message: '选择百度网盘的同步文件夹(例如: /Users/your-name/BaiduNetdisk)',
+    })
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return null
+    }
+
+    return result.filePaths[0]
+  } catch (error: any) {
+    console.error('选择文件夹失败:', error)
+    return null
   }
 })
 
