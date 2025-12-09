@@ -143,6 +143,20 @@ export class WhisperService {
   }
 
   /**
+   * 预加载模型
+   */
+  async preloadModel(): Promise<void> {
+    console.log('[WhisperService] 开始预加载模型...')
+    try {
+      await this.transcribe('', 'zh')
+      console.log('[WhisperService] 模型预加载完成')
+    } catch (error: any) {
+      console.log('[WhisperService] 模型预加载失败:', error?.message || String(error))
+      throw error
+    }
+  }
+
+  /**
    * 清理资源（子进程方式不需要清理）
    */
   async dispose(): Promise<void> {

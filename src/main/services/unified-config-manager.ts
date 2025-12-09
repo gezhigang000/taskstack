@@ -63,58 +63,150 @@ export class UnifiedConfigManager {
   /**
    * 从JSON文件导入所有配置
    * @param filePath 导入文件路径
-   * @param importCredentials 是否导入凭证
+   * @param options 导入选项
    */
-  async importAllConfig(filePath: string, importCredentials: boolean = false): Promise<void> {
-    const content = await fs.readFile(filePath, 'utf-8')
-    const unifiedConfig = JSON.parse(content) as UnifiedConfig
+  async importAllConfig(
+    filePath: string,
+    options: {
+      importCredentials?: boolean
+      conflictResolution?: 'skip' | 'overwrite' | 'merge'
+    } = {}
+  ): Promise<{ success: boolean; message?: string; skipped?: string[] }> {
+    const { importCredentials = false, conflictResolution = 'merge' } = options
+    const skipped: string[] = []
 
-    // 导入AI配置
-    if (unifiedConfig.ai) {
-      this.configStore.set('ai', unifiedConfig.ai)
-    }
+    try {
+      const content = await fs.readFile(filePath, 'utf-8')
+      const unifiedConfig = JSON.parse(content) as UnifiedConfig
 
-    // 导入UI配置
-    if (unifiedConfig.ui) {
-      this.configStore.set('ui', unifiedConfig.ui)
-    }
+      // 验证配置文件格式
+      if (!unifiedConfig.version) {
+        return { success: false, message: '无效的配置文件格式' }
+      }
 
-    // 导入功能配置
-    if (unifiedConfig.features) {
-      this.configStore.set('features', unifiedConfig.features)
-    }
-
-    // 导入工具配置
-    if (unifiedConfig.tools && Array.isArray(unifiedConfig.tools)) {
-      for (const tool of unifiedConfig.tools) {
-        // 检查工具是否已存在
-        const existing = this.toolManager.getTool(tool.id)
-        if (existing) {
-          this.toolManager.updateTool(tool.id, tool)
+      // 导入AI配置
+      if (unifiedConfig.ai) {
+        const existingAi = this.configStore.get('ai')
+        if (existingAi && Object.keys(existingAi).length > 0) {
+          if (conflictResolution === 'skip') {
+            skipped.push('AI配置')
+          } else if (conflictResolution === 'overwrite') {
+            this.configStore.set('ai', unifiedConfig.ai)
+          } else if (conflictResolution === 'merge') {
+            // 合并配置，导入的配置优先级更高
+            this.configStore.set('ai', { ...existingAi, ...unifiedConfig.ai })
+          }
         } else {
-          // 移除id让系统重新生成,避免ID冲突
-          const { id, createdAt, updatedAt, ...toolData } = tool
-          this.toolManager.createTool(toolData)
+          this.configStore.set('ai', unifiedConfig.ai)
         }
       }
-    }
 
-    // 导入集成配置
-    if (unifiedConfig.integrations && Array.isArray(unifiedConfig.integrations)) {
-      for (const integration of unifiedConfig.integrations) {
-        const existing = this.integrationManager.getIntegration(integration.id)
-        if (existing) {
-          this.integrationManager.updateIntegration(integration.id, integration)
+      // 导入UI配置
+      if (unifiedConfig.ui) {
+        const existingUi = this.configStore.get('ui')
+        if (existingUi && Object.keys(existingUi).length > 0) {
+          if (conflictResolution === 'skip') {
+            skipped.push('UI配置')
+          } else if (conflictResolution === 'overwrite') {
+            this.configStore.set('ui', unifiedConfig.ui)
+          } else if (conflictResolution === 'merge') {
+            this.configStore.set('ui', { ...existingUi, ...unifiedConfig.ui })
+          }
         } else {
-          const { id, createdAt, updatedAt, ...integrationData } = integration
-          this.integrationManager.createIntegration(integrationData)
+          this.configStore.set('ui', unifiedConfig.ui)
         }
       }
-    }
 
-    // 导入凭证(如果文件中包含且用户选择导入)
-    if (importCredentials && unifiedConfig.credentials) {
-      this.credentialManager.importAll(unifiedConfig.credentials)
+      // 导入功能配置
+      if (unifiedConfig.features) {
+        const existingFeatures = this.configStore.get('features')
+        if (existingFeatures && Object.keys(existingFeatures).length > 0) {
+          if (conflictResolution === 'skip') {
+            skipped.push('功能配置')
+          } else if (conflictResolution === 'overwrite') {
+            this.configStore.set('features', unifiedConfig.features)
+          } else if (conflictResolution === 'merge') {
+            this.configStore.set('features', { ...existingFeatures, ...unifiedConfig.features })
+          }
+        } else {
+          this.configStore.set('features', unifiedConfig.features)
+        }
+      }
+
+      // 导入工具配置
+      if (unifiedConfig.tools && Array.isArray(unifiedConfig.tools)) {
+        for (const tool of unifiedConfig.tools) {
+          // 检查工具是否已存在（按名称而不是ID）
+          const existing = this.toolManager.listTools().find(t => t.name === tool.name)
+
+          if (existing) {
+            if (conflictResolution === 'skip') {
+              skipped.push(`工具: ${tool.name}`)
+              continue
+            } else if (conflictResolution === 'overwrite') {
+              this.toolManager.updateTool(existing.id, tool)
+            } else if (conflictResolution === 'merge') {
+              // 合并工具配置
+              const mergedTool = { ...existing, ...tool }
+              this.toolManager.updateTool(existing.id, mergedTool)
+            }
+          } else {
+            // 移除id让系统重新生成,避免ID冲突
+            const { id, createdAt, updatedAt, ...toolData } = tool
+            this.toolManager.createTool(toolData)
+          }
+        }
+      }
+
+      // 导入集成配置
+      if (unifiedConfig.integrations && Array.isArray(unifiedConfig.integrations)) {
+        for (const integration of unifiedConfig.integrations) {
+          const existing = this.integrationManager.listIntegrations().find(i => i.name === integration.name)
+
+          if (existing) {
+            if (conflictResolution === 'skip') {
+              skipped.push(`集成: ${integration.name}`)
+              continue
+            } else if (conflictResolution === 'overwrite') {
+              this.integrationManager.updateIntegration(existing.id, integration)
+            } else if (conflictResolution === 'merge') {
+              const mergedIntegration = { ...existing, ...integration }
+              this.integrationManager.updateIntegration(existing.id, mergedIntegration)
+            }
+          } else {
+            const { id, createdAt, updatedAt, ...integrationData } = integration
+            this.integrationManager.createIntegration(integrationData)
+          }
+        }
+      }
+
+      // 导入凭证(如果文件中包含且用户选择导入)
+      if (importCredentials && unifiedConfig.credentials) {
+        const existingCredentials = this.credentialManager.exportAll()
+        if (existingCredentials && Object.keys(existingCredentials).length > 0) {
+          if (conflictResolution === 'skip') {
+            skipped.push('凭证配置')
+          } else if (conflictResolution === 'overwrite') {
+            this.credentialManager.importAll(unifiedConfig.credentials)
+          } else if (conflictResolution === 'merge') {
+            // 合并凭证，导入的凭证优先级更高
+            this.credentialManager.importAll({ ...existingCredentials, ...unifiedConfig.credentials })
+          }
+        } else {
+          this.credentialManager.importAll(unifiedConfig.credentials)
+        }
+      }
+
+      return {
+        success: true,
+        message: skipped.length > 0
+          ? `配置导入完成，跳过了 ${skipped.length} 项：${skipped.join(', ')}`
+          : '配置导入完成',
+        skipped: skipped.length > 0 ? skipped : undefined
+      }
+
+    } catch (error: any) {
+      return { success: false, message: `导入配置失败: ${error.message}` }
     }
   }
 

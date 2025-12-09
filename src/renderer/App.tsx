@@ -1,12 +1,13 @@
 import { useState, useEffect } from 'react'
 import { ChatView } from './components/ChatView'
+import { ScenesView } from './components/ScenesView'
 import { WorkspaceView } from './components/WorkspaceView'
 import { ToolsView } from './components/ToolsView'
 import { Sidebar } from './components/Sidebar'
 import { TitleBar } from './components/TitleBar'
 import { SettingsModal } from './components/SettingsModal'
 
-export type View = 'chat' | 'workspace' | 'tools' | 'settings'
+export type View = 'chat' | 'scenes' | 'workspace' | 'tools' | 'settings'
 
 // Provider 名称映射
 const providerNames: Record<string, string> = {
@@ -22,6 +23,7 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false)
   const [ollamaStatus, setOllamaStatus] = useState<'checking' | 'online' | 'offline'>('checking')
   const [currentModel, setCurrentModel] = useState<string>('')
+  const [scenePrompt, setScenePrompt] = useState<string | null>(null)
 
   // 加载当前模型配置
   useEffect(() => {
@@ -80,6 +82,20 @@ export default function App() {
     return () => clearInterval(interval)
   }, [])
 
+  // 监听场景切换到对话的事件
+  useEffect(() => {
+    const handleNavigateToChat = (event: CustomEvent) => {
+      const { prompt } = event.detail
+      setScenePrompt(prompt)
+      setCurrentView('chat')
+    }
+
+    window.addEventListener('navigate-to-chat', handleNavigateToChat as EventListener)
+    return () => {
+      window.removeEventListener('navigate-to-chat', handleNavigateToChat as EventListener)
+    }
+  }, [])
+
   return (
     <div className="h-screen flex flex-col bg-paper-200 text-ink-800 overflow-hidden">
       {/* 标题栏 */}
@@ -96,7 +112,8 @@ export default function App() {
 
         {/* 内容区 */}
         <main className="flex-1 overflow-hidden">
-          {currentView === 'chat' && <ChatView />}
+          {currentView === 'chat' && <ChatView initialPrompt={scenePrompt} onPromptUsed={() => setScenePrompt(null)} />}
+          {currentView === 'scenes' && <ScenesView />}
           {currentView === 'workspace' && <WorkspaceView />}
           {currentView === 'tools' && <ToolsView />}
         </main>

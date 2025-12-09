@@ -561,4 +561,173 @@ export class ProjectService {
   getArchiveDir(): string {
     return app.getPath('documents')
   }
+
+  // ============ 项目导入 ============
+
+  /**
+   * 从归档文件导入项目
+   */
+  async importProject(
+    archivePath: string,
+    options: {
+      conflictResolution: 'skip' | 'overwrite' | 'rename'
+    } = { conflictResolution: 'skip' }
+  ): Promise<{ success: boolean; projectId?: string; error?: string; skipped?: boolean }> {
+
+    try {
+      // 检查归档文件是否存在
+      await fs.access(archivePath)
+    } catch {
+      return { success: false, error: '归档文件不存在' }
+    }
+
+    // 创建临时目录
+    const tempDir = path.join(this.dataDir, 'temp', `import_${Date.now()}`)
+    await fs.mkdir(tempDir, { recursive: true })
+
+    try {
+      // 解压缩文件
+      await this.extractArchive(archivePath, tempDir)
+
+      // 读取元数据
+      const metadataPath = path.join(tempDir, 'metadata.json')
+      let metadata
+      try {
+        const metadataContent = await fs.readFile(metadataPath, 'utf-8')
+        metadata = JSON.parse(metadataContent)
+      } catch {
+        return { success: false, error: '无效的归档文件格式' }
+      }
+
+      // 验证元数据
+      if (!metadata.project || !metadata.version) {
+        return { success: false, error: '无效的归档元数据' }
+      }
+
+      // 检查项目名称冲突
+      const existingProject = this.store.projects.find(p => p.name === metadata.project.name)
+
+      if (existingProject) {
+        if (options.conflictResolution === 'skip') {
+          return { success: true, skipped: true, error: '项目名称冲突，已跳过' }
+        } else if (options.conflictResolution === 'overwrite') {
+          // 删除现有项目及其数据
+          await this.deleteProject(existingProject.id)
+        } else if (options.conflictResolution === 'rename') {
+          // 重命名导入的项目
+          metadata.project.name = `${metadata.project.name}_${new Date().toISOString().slice(0, 10)}`
+        }
+      }
+
+      // 创建新项目
+      const newProject = await this.createProject(
+        metadata.project.name,
+        metadata.project.description
+      )
+
+      // 导入分类（如果有）
+      if (metadata.categories && metadata.categories.length > 0) {
+        for (const category of metadata.categories) {
+          await this.createCategory(
+            newProject.id,
+            category.name,
+            category.color
+          )
+        }
+      }
+
+      // 导入文档（如果有）
+      if (metadata.documents && metadata.documents.length > 0) {
+        for (const doc of metadata.documents) {
+          const oldDocPath = path.join(tempDir, 'project', path.basename(doc.filePath))
+
+          try {
+            await fs.access(oldDocPath)
+
+            // 创建新文档
+            await this.createDocument(
+              newProject.id,
+              doc.name,
+              doc.type,
+              doc.categoryId
+            )
+
+            // 复制文件内容
+            const newDoc = this.store.documents.find(d =>
+              d.projectId === newProject.id &&
+              d.name === doc.name &&
+              d.type === doc.type
+            )
+
+            if (newDoc) {
+              await fs.copyFile(oldDocPath, newDoc.filePath)
+
+              // 更新元数据
+              if (doc.metadata) {
+                newDoc.metadata = doc.metadata
+              }
+              newDoc.updatedAt = new Date(doc.updatedAt)
+              newDoc.createdAt = new Date(doc.createdAt)
+            }
+          } catch (fileError) {
+            console.warn(`[ProjectService] 无法复制文档文件: ${doc.name}`, fileError)
+          }
+        }
+      }
+
+      await this.save()
+      return { success: true, projectId: newProject.id }
+
+    } catch (error: any) {
+      return { success: false, error: error.message }
+    } finally {
+      // 清理临时目录
+      try {
+        await fs.rm(tempDir, { recursive: true, force: true })
+      } catch {
+        // 忽略清理错误
+      }
+    }
+  }
+
+  /**
+   * 解压缩文件到指定目录
+   */
+  private async extractArchive(archivePath: string, extractTo: string): Promise<void> {
+    const { execSync } = await import('child_process')
+
+    try {
+      // 尝试使用系统自带的解压缩命令
+      if (process.platform === 'win32') {
+        execSync(`powershell -Command "Expand-Archive -Path '${archivePath}' -DestinationPath '${extractTo}' -Force"`)
+      } else {
+        execSync(`unzip -q '${archivePath}' -d '${extractTo}'`)
+      }
+    } catch (error: any) {
+      // 如果系统解压缩失败，抛出错误
+      throw new Error(`解压缩失败: ${error?.message || String(error)}`)
+    }
+  }
+
+  /**
+   * 从选择器导入项目
+   */
+  async importProjectFromDialog(
+    conflictResolution: 'skip' | 'overwrite' | 'rename' = 'skip'
+  ): Promise<{ success: boolean; projectId?: string; error?: string; skipped?: boolean }> {
+    const result = await dialog.showOpenDialog({
+      title: '选择要导入的项目归档',
+      filters: [
+        { name: 'ZIP 压缩文件', extensions: ['zip'] },
+        { name: '所有文件', extensions: ['*'] }
+      ],
+      properties: ['openFile']
+    })
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return { success: false, error: '用户取消' }
+    }
+
+    return await this.importProject(result.filePaths[0], { conflictResolution })
+  }
 }

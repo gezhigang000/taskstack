@@ -15,6 +15,7 @@ import { ToolManager } from './services/tool-manager'
 import { IntegrationManager } from './services/integration-manager'
 import { UnifiedConfigManager } from './services/unified-config-manager'
 import { SyncService } from './services/sync-service'
+import { SceneManager } from './services/scene-manager'
 import { getLogger } from './services/logger'
 
 let mainWindow: BrowserWindow | null = null
@@ -24,6 +25,7 @@ let workspaceAgent: WorkspaceAgent | null = null
 let documentParser: DocumentParser | null = null
 let spreadsheetService: SpreadsheetService | null = null
 let whisperService: WhisperService | null = null
+let sceneManager: SceneManager | null = null
 const configStore = new ConfigStore()
 const exportService = new ExportService()
 const credentialManager = new CredentialManager()
@@ -178,6 +180,9 @@ async function initServices() {
   projectService = new ProjectService()
   await projectService.init()
 
+  sceneManager = new SceneManager()
+  await sceneManager.init()
+
   workspaceAgent = new WorkspaceAgent(aiService, projectService)
   documentParser = new DocumentParser()
   spreadsheetService = new SpreadsheetService()
@@ -244,12 +249,51 @@ ipcMain.handle('config:export', async (_event, filePath?: string, includeCredent
   }
 })
 
-ipcMain.handle('config:import', async (_event, filePath: string, importCredentials: boolean = false) => {
+ipcMain.handle('config:import', async (_event, filePath: string, options: {
+  importCredentials?: boolean
+  conflictResolution?: 'skip' | 'overwrite' | 'merge'
+} = {}) => {
   try {
-    await unifiedConfigManager.importAllConfig(filePath, importCredentials)
-    // 重新初始化 AI 服务以应用新配置
-    reinitAIService()
-    return { success: true }
+    const result = await unifiedConfigManager.importAllConfig(filePath, options)
+
+    if (result.success) {
+      // 重新初始化 AI 服务以应用新配置
+      reinitAIService()
+    }
+
+    return result
+  } catch (error: any) {
+    console.error('导入配置失败:', error)
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('config:importFromDialog', async (_event, options: {
+  importCredentials?: boolean
+  conflictResolution?: 'skip' | 'overwrite' | 'merge'
+} = {}) => {
+  try {
+    const result = await dialog.showOpenDialog({
+      title: '选择要导入的配置文件',
+      filters: [
+        { name: 'JSON 配置文件', extensions: ['json'] },
+        { name: '所有文件', extensions: ['*'] }
+      ],
+      properties: ['openFile']
+    })
+
+    if (result.canceled || result.filePaths.length === 0) {
+      return { success: false, error: '用户取消' }
+    }
+
+    const importResult = await unifiedConfigManager.importAllConfig(result.filePaths[0], options)
+
+    if (importResult.success) {
+      // 重新初始化 AI 服务以应用新配置
+      reinitAIService()
+    }
+
+    return importResult
   } catch (error: any) {
     console.error('导入配置失败:', error)
     return { success: false, error: error.message }
@@ -278,6 +322,58 @@ ipcMain.handle('config:selectImportPath', async () => {
   return result.canceled ? null : result.filePaths[0]
 })
 
+// ============ IPC 处理器 - 场景相关 ============
+
+ipcMain.handle('scene:create', async (_event, sceneData) => {
+  if (!sceneManager) throw new Error('Scene manager not initialized')
+  return sceneManager.createScene(sceneData)
+})
+
+ipcMain.handle('scene:list', async (_event, category) => {
+  if (!sceneManager) throw new Error('Scene manager not initialized')
+  return sceneManager.listScenes(category)
+})
+
+ipcMain.handle('scene:get', async (_event, id) => {
+  if (!sceneManager) throw new Error('Scene manager not initialized')
+  return sceneManager.getScene(id)
+})
+
+ipcMain.handle('scene:update', async (_event, id, updates) => {
+  if (!sceneManager) throw new Error('Scene manager not initialized')
+  return sceneManager.updateScene(id, updates)
+})
+
+ipcMain.handle('scene:delete', async (_event, id) => {
+  if (!sceneManager) throw new Error('Scene manager not initialized')
+  return sceneManager.deleteScene(id)
+})
+
+ipcMain.handle('scene:increment-usage', async (_event, id) => {
+  if (!sceneManager) throw new Error('Scene manager not initialized')
+  return sceneManager.incrementUsage(id)
+})
+
+ipcMain.handle('scene:toggle-favorite', async (_event, id) => {
+  if (!sceneManager) throw new Error('Scene manager not initialized')
+  return sceneManager.toggleFavorite(id)
+})
+
+ipcMain.handle('scene:is-favorite', async (_event, id) => {
+  if (!sceneManager) throw new Error('Scene manager not initialized')
+  return sceneManager.isFavorite(id)
+})
+
+ipcMain.handle('scene:get-favorites', async () => {
+  if (!sceneManager) throw new Error('Scene manager not initialized')
+  return sceneManager.getFavorites()
+})
+
+ipcMain.handle('scene:get-recently-used', async () => {
+  if (!sceneManager) throw new Error('Scene manager not initialized')
+  return sceneManager.getRecentlyUsed()
+})
+
 // ============ IPC 处理器 - 项目相关 ============
 
 ipcMain.handle('project:create', async (_event, name, description) => {
@@ -303,6 +399,16 @@ ipcMain.handle('project:delete', async (_event, id) => {
 ipcMain.handle('project:archive', async (_event, id) => {
   if (!projectService) throw new Error('Project service not initialized')
   return projectService.archiveProject(id)
+})
+
+ipcMain.handle('project:import', async (_event, conflictResolution = 'skip') => {
+  if (!projectService) throw new Error('Project service not initialized')
+  return projectService.importProjectFromDialog(conflictResolution)
+})
+
+ipcMain.handle('project:import-from-file', async (_event, archivePath, conflictResolution = 'skip') => {
+  if (!projectService) throw new Error('Project service not initialized')
+  return projectService.importProject(archivePath, { conflictResolution })
 })
 
 // ============ IPC 处理器 - 分类相关 ============

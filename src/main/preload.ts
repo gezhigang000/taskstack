@@ -30,11 +30,31 @@ const configAPI = {
   set: (key: string, value: any) => ipcRenderer.invoke('config:set', key, value),
   export: (filePath?: string, includeCredentials?: boolean) =>
     ipcRenderer.invoke('config:export', filePath, includeCredentials),
-  import: (filePath: string, importCredentials?: boolean) =>
-    ipcRenderer.invoke('config:import', filePath, importCredentials),
+  import: (filePath: string, options?: {
+    importCredentials?: boolean
+    conflictResolution?: 'skip' | 'overwrite' | 'merge'
+  }) => ipcRenderer.invoke('config:import', filePath, options),
+  importFromDialog: (options?: {
+    importCredentials?: boolean
+    conflictResolution?: 'skip' | 'overwrite' | 'merge'
+  }) => ipcRenderer.invoke('config:importFromDialog', options),
   getPaths: () => ipcRenderer.invoke('config:getPaths'),
   selectExportPath: () => ipcRenderer.invoke('config:selectExportPath'),
   selectImportPath: () => ipcRenderer.invoke('config:selectImportPath'),
+}
+
+// 场景 API
+const sceneAPI = {
+  create: (sceneData: any) => ipcRenderer.invoke('scene:create', sceneData),
+  list: (category?: 'builtin' | 'custom') => ipcRenderer.invoke('scene:list', category),
+  get: (id: string) => ipcRenderer.invoke('scene:get', id),
+  update: (id: string, updates: any) => ipcRenderer.invoke('scene:update', id, updates),
+  delete: (id: string) => ipcRenderer.invoke('scene:delete', id),
+  incrementUsage: (id: string) => ipcRenderer.invoke('scene:increment-usage', id),
+  toggleFavorite: (id: string) => ipcRenderer.invoke('scene:toggle-favorite', id),
+  isFavorite: (id: string) => ipcRenderer.invoke('scene:is-favorite', id),
+  getFavorites: () => ipcRenderer.invoke('scene:get-favorites'),
+  getRecentlyUsed: () => ipcRenderer.invoke('scene:get-recently-used'),
 }
 
 // 项目 API
@@ -45,6 +65,10 @@ const projectAPI = {
   get: (id: string) => ipcRenderer.invoke('project:get', id),
   delete: (id: string) => ipcRenderer.invoke('project:delete', id),
   archive: (id: string) => ipcRenderer.invoke('project:archive', id),
+  import: (conflictResolution: 'skip' | 'overwrite' | 'rename' = 'skip') =>
+    ipcRenderer.invoke('project:import', conflictResolution),
+  importFromFile: (archivePath: string, conflictResolution: 'skip' | 'overwrite' | 'rename' = 'skip') =>
+    ipcRenderer.invoke('project:import-from-file', archivePath, conflictResolution),
 }
 
 // 分类 API
@@ -255,6 +279,7 @@ const apiAPI = {
 contextBridge.exposeInMainWorld('taskstack', {
   ai: aiAPI,
   config: configAPI,
+  scene: sceneAPI,
   project: projectAPI,
   category: categoryAPI,
   document: documentAPI,
@@ -283,6 +308,7 @@ declare global {
     taskstack: {
       ai: typeof aiAPI
       config: typeof configAPI
+      scene: typeof sceneAPI
       project: typeof projectAPI
       category: typeof categoryAPI
       document: typeof documentAPI

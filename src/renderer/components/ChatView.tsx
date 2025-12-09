@@ -2,7 +2,12 @@ import { useState, useRef, useEffect } from 'react'
 import { ChatMessage, Message } from './ChatMessage'
 import { ChatInput } from './ChatInput'
 
-export function ChatView() {
+interface ChatViewProps {
+  initialPrompt?: string | null
+  onPromptUsed?: () => void
+}
+
+export function ChatView({ initialPrompt, onPromptUsed }: ChatViewProps = {}) {
   const [messages, setMessages] = useState<Message[]>([
     {
       id: '1',
@@ -45,6 +50,14 @@ export function ChatView() {
       removeEndListener()
     }
   }, [streamingContent])
+
+  // 处理从场景传来的初始 prompt
+  useEffect(() => {
+    if (initialPrompt && !isStreaming) {
+      handleSend(initialPrompt)
+      onPromptUsed?.()
+    }
+  }, [initialPrompt])
 
   const handleSend = async (content: string) => {
     // 添加用户消息

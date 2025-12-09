@@ -2056,19 +2056,20 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
     headers?: Record<string, string>
     body?: any
   }) {
-    const response = await fetch(params.url, {
-      method: params.method || 'GET',
-      headers: params.headers,
-      body: params.body ? JSON.stringify(params.body) : undefined,
-    })
+    try {
+      const response = await fetch(params.url, {
+        method: params.method || 'GET',
+        headers: params.headers,
+        body: params.body ? JSON.stringify(params.body) : undefined,
+      })
 
-    if (!response.ok) {
-      throw new Error(`API 请求失败: ${response.status}`)
-    }
+      if (!response.ok) {
+        throw new Error(`API 请求失败: ${response.status} ${response.statusText}`)
+      }
 
-    const data = await response.json()
+      const data = await response.json()
 
-    // 如果是数组数据，尝试添加到表格
+      // 如果是数组数据，尝试添加到表格
     if (Array.isArray(data) && data.length > 0) {
       if (this.context.currentSpreadsheet) {
         // 将 API 数据转换为行
@@ -2098,6 +2099,13 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
     }
 
     return { data }
+    } catch (error) {
+      console.error('[actionFetchApiData] API 请求失败:', error)
+      if (error instanceof TypeError && error.message.includes('fetch failed')) {
+        throw new Error(`网络请求失败: ${params.url}\n可能原因:\n1. 网络连接问题\n2. URL 不存在或无法访问\n3. CORS 策略阻止了跨域请求\n4. SSL 证书验证失败`)
+      }
+      throw error
+    }
   }
 
   /**

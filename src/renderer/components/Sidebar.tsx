@@ -8,7 +8,8 @@ interface SidebarProps {
 
 const navItems: { id: View; icon: string; label: string }[] = [
   { id: 'chat', icon: '💬', label: '对话' },
-  { id: 'workspace', icon: '📊', label: '工作区' },
+  { id: 'scenes', icon: '🎭', label: '场景' },
+  { id: 'workspace', icon: '📊', label: '项目' },
   { id: 'tools', icon: '🛠', label: '工具' },
 ]
 
