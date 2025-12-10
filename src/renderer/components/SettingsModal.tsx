@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react'
 import { LogViewerModal } from './LogViewerModal'
 import { SyncSettings } from './SyncSettings'
+import { CustomAIConfigModal } from './CustomAIConfigModal'
+import { CustomAIConfig } from '@shared/types'
 
 interface SettingsModalProps {
   onClose: () => void
@@ -50,6 +52,7 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
     qwenKey: '',
     deepseekKey: '',
     defaultProvider: 'ollama',
+    defaultCustomConfigId: '',
   })
 
   // 数据管理状态
@@ -65,6 +68,11 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
   const [includeCredentials, setIncludeCredentials] = useState(false)
   const [exportingConfig, setExportingConfig] = useState(false)
   const [importingConfig, setImportingConfig] = useState(false)
+
+  // 自定义 AI 配置状态
+  const [customConfigs, setCustomConfigs] = useState<CustomAIConfig[]>([])
+  const [showCustomConfigModal, setShowCustomConfigModal] = useState(false)
+  const [editingCustomConfig, setEditingCustomConfig] = useState<CustomAIConfig | null>(null)
 
   // 加载本地模型列表
   useEffect(() => {
@@ -155,7 +163,9 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
               qwenKey: ai.qwen?.apiKey || '',
               deepseekKey: ai.deepseek?.apiKey || '',
               defaultProvider: ai.defaultProvider || 'ollama',
+              defaultCustomConfigId: ai.defaultCustomConfigId || '',
             })
+            setCustomConfigs(ai.customConfigs || [])
           }
         } else {
           alert(`导入失败: ${result.error}`)
@@ -181,7 +191,10 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
           qwenKey: ai.qwen?.apiKey || '',
           deepseekKey: ai.deepseek?.apiKey || '',
           defaultProvider: ai.defaultProvider || 'ollama',
+          defaultCustomConfigId: ai.defaultCustomConfigId || '',
         })
+        // 加载自定义配置
+        setCustomConfigs(ai.customConfigs || [])
       }
     }
     loadConfig()
@@ -206,8 +219,66 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
         ? { apiKey: settings.deepseekKey, defaultModel: 'deepseek-chat' }
         : undefined,
       defaultProvider: settings.defaultProvider as any,
+      defaultCustomConfigId: settings.defaultCustomConfigId || undefined,
+      customConfigs: customConfigs,
     })
     onClose()
+  }
+
+  // 处理自定义配置的添加
+  const handleAddCustomConfig = () => {
+    setEditingCustomConfig(null)
+    setShowCustomConfigModal(true)
+  }
+
+  // 处理自定义配置的编辑
+  const handleEditCustomConfig = (config: CustomAIConfig) => {
+    setEditingCustomConfig(config)
+    setShowCustomConfigModal(true)
+  }
+
+  // 处理自定义配置的保存
+  const handleSaveCustomConfig = (configData: Omit<CustomAIConfig, 'id' | 'createdAt' | 'updatedAt'>) => {
+    const now = Date.now()
+
+    if (editingCustomConfig) {
+      // 编辑现有配置
+      setCustomConfigs(configs =>
+        configs.map(c =>
+          c.id === editingCustomConfig.id
+            ? { ...c, ...configData, updatedAt: now }
+            : c
+        )
+      )
+    } else {
+      // 添加新配置
+      const newConfig: CustomAIConfig = {
+        id: `custom_${now}`,
+        ...configData,
+        createdAt: now,
+        updatedAt: now,
+      }
+      setCustomConfigs(configs => [...configs, newConfig])
+    }
+
+    setShowCustomConfigModal(false)
+    setEditingCustomConfig(null)
+  }
+
+  // 处理自定义配置的删除
+  const handleDeleteCustomConfig = (id: string) => {
+    if (confirm('确定要删除这个配置吗？')) {
+      setCustomConfigs(configs => configs.filter(c => c.id !== id))
+    }
+  }
+
+  // 处理自定义配置的启用/禁用
+  const handleToggleCustomConfig = (id: string) => {
+    setCustomConfigs(configs =>
+      configs.map(c =>
+        c.id === id ? { ...c, enabled: !c.enabled } : c
+      )
+    )
   }
 
   const tabs: { id: Tab; label: string }[] = [
@@ -261,16 +332,40 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                     默认 AI 提供者
                   </label>
                   <select
-                    value={settings.defaultProvider}
-                    onChange={e => setSettings(s => ({ ...s, defaultProvider: e.target.value }))}
+                    value={settings.defaultProvider === 'custom' ? `custom:${settings.defaultCustomConfigId}` : settings.defaultProvider}
+                    onChange={e => {
+                      const value = e.target.value
+                      if (value.startsWith('custom:')) {
+                        const configId = value.substring(7)
+                        setSettings(s => ({ ...s, defaultProvider: 'custom', defaultCustomConfigId: configId }))
+                      } else {
+                        setSettings(s => ({ ...s, defaultProvider: value, defaultCustomConfigId: '' }))
+                      }
+                    }}
                     className="w-full bg-paper-200 border border-paper-500 rounded-lg px-3 py-2 text-sm text-ink-800 focus:outline-none focus:border-primary-500"
                   >
-                    <option value="ollama">Ollama (本地)</option>
-                    <option value="openai">OpenAI</option>
-                    <option value="claude">Claude</option>
-                    <option value="qwen">通义千问</option>
-                    <option value="deepseek">DeepSeek</option>
+                    <optgroup label="内置提供者">
+                      <option value="ollama">Ollama (本地)</option>
+                      <option value="openai">OpenAI</option>
+                      <option value="claude">Claude</option>
+                      <option value="qwen">通义千问</option>
+                      <option value="deepseek">DeepSeek</option>
+                    </optgroup>
+                    {customConfigs.filter(c => c.enabled).length > 0 && (
+                      <optgroup label="自定义配置">
+                        {customConfigs.filter(c => c.enabled).map(config => (
+                          <option key={config.id} value={`custom:${config.id}`}>
+                            {config.name} ({config.provider})
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
+                  {settings.defaultProvider === 'custom' && settings.defaultCustomConfigId && (
+                    <p className="text-xs text-ink-500 mt-1">
+                      使用自定义配置: {customConfigs.find(c => c.id === settings.defaultCustomConfigId)?.name}
+                    </p>
+                  )}
                 </div>
 
                 {/* Ollama 设置 */}
@@ -373,6 +468,107 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                       从 DeepSeek 开放平台获取
                     </p>
                   </div>
+                </div>
+
+                {/* 自定义 AI 配置列表 */}
+                <div className="p-4 bg-paper-200 rounded-lg border-2 border-paper-400">
+                  <div className="flex items-center justify-between mb-4">
+                    <div>
+                      <h3 className="text-sm font-medium text-ink-700">AI 配置列表</h3>
+                      <p className="text-xs text-ink-400 mt-0.5">
+                        添加自定义 AI 模型配置，支持代理和自建服务
+                      </p>
+                    </div>
+                    <button
+                      onClick={handleAddCustomConfig}
+                      className="px-3 py-1.5 bg-primary-600 hover:bg-primary-500 rounded-lg text-sm font-medium text-white transition-colors flex items-center gap-1"
+                    >
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                      </svg>
+                      添加配置
+                    </button>
+                  </div>
+
+                  {customConfigs.length === 0 ? (
+                    <div className="text-center py-6 bg-paper-100 rounded-lg">
+                      <svg className="w-10 h-10 mx-auto mb-2 text-ink-300" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
+                      </svg>
+                      <p className="text-sm text-ink-500">暂无自定义配置</p>
+                      <p className="text-xs text-ink-400 mt-1">点击上方按钮添加配置</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {customConfigs.map(config => (
+                        <div
+                          key={config.id}
+                          className="p-3 bg-paper-100 rounded-lg border border-paper-400 hover:border-paper-500 transition-colors"
+                        >
+                          <div className="flex items-start justify-between">
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-2">
+                                <h4 className="text-sm font-medium text-ink-800">{config.name}</h4>
+                                <span className="px-1.5 py-0.5 text-xs bg-paper-300 text-ink-600 rounded">
+                                  {config.provider}
+                                </span>
+                                {!config.enabled && (
+                                  <span className="px-1.5 py-0.5 text-xs bg-red-100 text-red-600 rounded">
+                                    已禁用
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-1 space-y-0.5">
+                                <p className="text-xs text-ink-500">
+                                  <span className="text-ink-400">模型: </span>
+                                  {config.modelId}
+                                </p>
+                                <p className="text-xs text-ink-500 truncate">
+                                  <span className="text-ink-400">地址: </span>
+                                  {config.baseUrl}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 ml-3">
+                              <button
+                                onClick={() => handleToggleCustomConfig(config.id)}
+                                className={`p-1.5 rounded-lg transition-colors ${
+                                  config.enabled
+                                    ? 'text-green-600 hover:bg-green-50'
+                                    : 'text-ink-400 hover:bg-paper-300'
+                                }`}
+                                title={config.enabled ? '禁用' : '启用'}
+                              >
+                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={
+                                    config.enabled ? "M5 13l4 4L19 7" : "M6 18L18 6M6 6l12 12"
+                                  } />
+                                </svg>
+                              </button>
+                              <button
+                                onClick={() => handleEditCustomConfig(config)}
+                                className="p-1.5 text-ink-500 hover:bg-paper-300 rounded-lg transition-colors"
+                                title="编辑"
+                              >
+                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                </svg>
+                              </button>
+                              <button
+                                onClick={() => handleDeleteCustomConfig(config.id)}
+                                className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+                                title="删除"
+                              >
+                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                </svg>
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -584,6 +780,17 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
       <LogViewerModal
         isOpen={showLogViewer}
         onClose={() => setShowLogViewer(false)}
+      />
+
+      {/* 自定义 AI 配置对话框 */}
+      <CustomAIConfigModal
+        isOpen={showCustomConfigModal}
+        onClose={() => {
+          setShowCustomConfigModal(false)
+          setEditingCustomConfig(null)
+        }}
+        onSave={handleSaveCustomConfig}
+        editingConfig={editingCustomConfig}
       />
     </div>
   )

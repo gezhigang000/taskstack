@@ -16,7 +16,23 @@ export interface ChatOptions {
   maxTokens?: number
 }
 
-export type AIProvider = 'ollama' | 'openai' | 'claude'
+export type AIProvider = 'ollama' | 'openai' | 'claude' | 'qwen' | 'deepseek' | 'custom'
+
+// 自定义 AI 配置支持的提供商
+export type CustomAIProvider = 'anthropic' | 'openai' | 'ollama' | 'qwen' | 'deepseek' | 'other'
+
+// 自定义 AI 配置接口
+export interface CustomAIConfig {
+  id: string
+  name: string
+  provider: CustomAIProvider
+  apiKey: string
+  modelId: string
+  baseUrl: string
+  enabled: boolean
+  createdAt: number
+  updatedAt: number
+}
 
 // 配置类型
 export interface AIConfig {
@@ -33,7 +49,17 @@ export interface AIConfig {
     apiKey?: string
     defaultModel?: string
   }
+  qwen?: {
+    apiKey?: string
+    defaultModel?: string
+  }
+  deepseek?: {
+    apiKey?: string
+    defaultModel?: string
+  }
   defaultProvider?: AIProvider
+  defaultCustomConfigId?: string  // 当 defaultProvider 为 'custom' 时使用
+  customConfigs?: CustomAIConfig[]
 }
 
 export interface UIConfig {

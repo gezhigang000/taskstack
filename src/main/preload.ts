@@ -103,6 +103,15 @@ const fileAPI = {
   upload: (filePath: string) => ipcRenderer.invoke('file:upload', filePath),
   saveImage: (dataUrl: string, defaultName: string, format: 'png' | 'jpeg') =>
     ipcRenderer.invoke('file:saveImage', dataUrl, defaultName, format),
+  stat: (filePath: string) => ipcRenderer.invoke('file:stat', filePath),
+  scanDirectory: (dirPath: string, options?: { maxDepth?: number; maxFiles?: number }) =>
+    ipcRenderer.invoke('file:scanDirectory', dirPath, options),
+  batchParse: (filePaths: string[]) => ipcRenderer.invoke('file:batchParse', filePaths),
+  onParseProgress: (callback: (progress: { current: number; total: number; fileName: string }) => void) => {
+    const listener = (_event: any, progress: any) => callback(progress)
+    ipcRenderer.on('file:parseProgress', listener)
+    return () => ipcRenderer.removeListener('file:parseProgress', listener)
+  },
 }
 
 // 工作空间 API

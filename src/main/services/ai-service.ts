@@ -1,19 +1,21 @@
 import Anthropic from '@anthropic-ai/sdk'
 import OpenAI from 'openai'
 import { Ollama } from 'ollama'
+import type { CustomAIConfig } from '../../shared/types'
 
 export interface Message {
   role: 'user' | 'assistant' | 'system'
   content: string
 }
 
-export type AIProvider = 'ollama' | 'openai' | 'claude' | 'qwen' | 'deepseek'
+export type AIProvider = 'ollama' | 'openai' | 'claude' | 'qwen' | 'deepseek' | 'custom'
 
 export interface ChatOptions {
   provider?: AIProvider
   model?: string
   temperature?: number
   maxTokens?: number
+  customConfigId?: string  // 自定义配置 ID
 }
 
 export interface AIConfig {
@@ -39,6 +41,8 @@ export interface AIConfig {
     defaultModel?: string
   }
   defaultProvider?: AIProvider
+  defaultCustomConfigId?: string  // 当 defaultProvider 为 'custom' 时使用
+  customConfigs?: CustomAIConfig[]
 }
 
 /**
@@ -132,6 +136,20 @@ export class AIService {
   async chat(messages: Message[], options: ChatOptions = {}): Promise<string> {
     const provider = options.provider || this.config.defaultProvider || 'ollama'
 
+    // 如果是 custom 提供者，使用自定义配置
+    if (provider === 'custom') {
+      const configId = options.customConfigId || this.config.defaultCustomConfigId
+      if (!configId) {
+        throw new Error('Custom provider selected but no config ID provided')
+      }
+      return this.chatWithCustomConfig(messages, { ...options, customConfigId: configId })
+    }
+
+    // 如果指定了自定义配置ID，使用自定义配置
+    if (options.customConfigId) {
+      return this.chatWithCustomConfig(messages, options)
+    }
+
     switch (provider) {
       case 'ollama':
         return this.chatWithOllama(messages, options)
@@ -156,6 +174,22 @@ export class AIService {
     options: ChatOptions = {}
   ): AsyncGenerator<string> {
     const provider = options.provider || this.config.defaultProvider || 'ollama'
+
+    // 如果是 custom 提供者，使用自定义配置
+    if (provider === 'custom') {
+      const configId = options.customConfigId || this.config.defaultCustomConfigId
+      if (!configId) {
+        throw new Error('Custom provider selected but no config ID provided')
+      }
+      yield* this.streamWithCustomConfig(messages, { ...options, customConfigId: configId })
+      return
+    }
+
+    // 如果指定了自定义配置ID，使用自定义配置
+    if (options.customConfigId) {
+      yield* this.streamWithCustomConfig(messages, options)
+      return
+    }
 
     switch (provider) {
       case 'ollama':
@@ -434,6 +468,198 @@ export class AIService {
     }
 
     throw new Error('No AI provider available')
+  }
+
+  /**
+   * 使用自定义配置进行对话
+   */
+  private async chatWithCustomConfig(
+    messages: Message[],
+    options: ChatOptions
+  ): Promise<string> {
+    const customConfig = this.getCustomConfig(options.customConfigId!)
+    if (!customConfig || !customConfig.enabled) {
+      throw new Error('Custom config not found or disabled')
+    }
+
+    // 根据自定义配置的 provider 类型创建临时客户端
+    const provider = customConfig.provider
+    const model = options.model || customConfig.modelId
+
+    switch (provider) {
+      case 'anthropic': {
+        // Anthropic SDK 会自动添加 /v1/messages，所以从 baseUrl 中移除
+        let baseUrl = customConfig.baseUrl
+        if (baseUrl) {
+          baseUrl = baseUrl.replace(/\/v1\/messages\/?$/, '').replace(/\/messages\/?$/, '')
+        }
+        const client = new Anthropic({
+          apiKey: customConfig.apiKey,
+          baseURL: baseUrl || undefined,
+        })
+        const systemMessage = messages.find(m => m.role === 'system')
+        const userMessages = messages.filter(m => m.role !== 'system')
+        const response = await client.messages.create({
+          model: model,
+          max_tokens: options.maxTokens || 4096,
+          temperature: options.temperature ?? 0.7,
+          system: systemMessage?.content,
+          messages: userMessages.map(m => ({
+            role: m.role as 'user' | 'assistant',
+            content: m.content,
+          })),
+        })
+        return response.content[0].type === 'text' ? response.content[0].text : ''
+      }
+
+      case 'openai':
+      case 'qwen':
+      case 'deepseek':
+      case 'other': {
+        const client = new OpenAI({
+          apiKey: customConfig.apiKey,
+          baseURL: customConfig.baseUrl,
+        })
+        const response = await client.chat.completions.create({
+          model: model,
+          messages: messages.map(m => ({
+            role: m.role,
+            content: m.content,
+          })),
+          temperature: options.temperature ?? 0.7,
+          max_tokens: options.maxTokens,
+        })
+        return response.choices[0]?.message?.content || ''
+      }
+
+      case 'ollama': {
+        const client = new Ollama({
+          host: customConfig.baseUrl,
+        })
+        const response = await client.chat({
+          model: model,
+          messages: messages.map(m => ({
+            role: m.role,
+            content: m.content,
+          })),
+          options: {
+            temperature: options.temperature ?? 0.7,
+          },
+        })
+        return response.message.content
+      }
+
+      default:
+        throw new Error(`Unsupported custom provider: ${provider}`)
+    }
+  }
+
+  /**
+   * 使用自定义配置进行流式对话
+   */
+  private async *streamWithCustomConfig(
+    messages: Message[],
+    options: ChatOptions
+  ): AsyncGenerator<string> {
+    const customConfig = this.getCustomConfig(options.customConfigId!)
+    if (!customConfig || !customConfig.enabled) {
+      throw new Error('Custom config not found or disabled')
+    }
+
+    const provider = customConfig.provider
+    const model = options.model || customConfig.modelId
+
+    switch (provider) {
+      case 'anthropic': {
+        // Anthropic SDK 会自动添加 /v1/messages，所以从 baseUrl 中移除
+        let baseUrl = customConfig.baseUrl
+        if (baseUrl) {
+          baseUrl = baseUrl.replace(/\/v1\/messages\/?$/, '').replace(/\/messages\/?$/, '')
+        }
+        const client = new Anthropic({
+          apiKey: customConfig.apiKey,
+          baseURL: baseUrl || undefined,
+        })
+        const systemMessage = messages.find(m => m.role === 'system')
+        const userMessages = messages.filter(m => m.role !== 'system')
+        const stream = await client.messages.create({
+          model: model,
+          max_tokens: options.maxTokens || 4096,
+          temperature: options.temperature ?? 0.7,
+          system: systemMessage?.content,
+          messages: userMessages.map(m => ({
+            role: m.role as 'user' | 'assistant',
+            content: m.content,
+          })),
+          stream: true,
+        })
+        for await (const event of stream) {
+          if (
+            event.type === 'content_block_delta' &&
+            event.delta.type === 'text_delta'
+          ) {
+            yield event.delta.text
+          }
+        }
+        break
+      }
+
+      case 'openai':
+      case 'qwen':
+      case 'deepseek':
+      case 'other': {
+        const client = new OpenAI({
+          apiKey: customConfig.apiKey,
+          baseURL: customConfig.baseUrl,
+        })
+        const stream = await client.chat.completions.create({
+          model: model,
+          messages: messages.map(m => ({
+            role: m.role,
+            content: m.content,
+          })),
+          temperature: options.temperature ?? 0.7,
+          max_tokens: options.maxTokens,
+          stream: true,
+        })
+        for await (const chunk of stream) {
+          const content = chunk.choices[0]?.delta?.content
+          if (content) yield content
+        }
+        break
+      }
+
+      case 'ollama': {
+        const client = new Ollama({
+          host: customConfig.baseUrl,
+        })
+        const stream = await client.chat({
+          model: model,
+          messages: messages.map(m => ({
+            role: m.role,
+            content: m.content,
+          })),
+          options: {
+            temperature: options.temperature ?? 0.7,
+          },
+          stream: true,
+        })
+        for await (const chunk of stream) {
+          yield chunk.message.content
+        }
+        break
+      }
+
+      default:
+        throw new Error(`Unsupported custom provider: ${provider}`)
+    }
+  }
+
+  /**
+   * 获取自定义配置
+   */
+  private getCustomConfig(configId: string): CustomAIConfig | undefined {
+    return this.config.customConfigs?.find(c => c.id === configId)
   }
 
   private analyzeComplexity(content: string): 'simple' | 'medium' | 'complex' {

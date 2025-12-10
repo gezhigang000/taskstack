@@ -10,6 +10,7 @@ import { getLogger } from './logger'
 // FormulaEngine 在 spreadsheetService 中使用
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 import fs from 'fs/promises'
+import path from 'path'
 import crypto from 'crypto'
 
 function uuidv4(): string {
@@ -18,13 +19,18 @@ function uuidv4(): string {
 
 const logger = getLogger()
 
+// 上传文件数据（扩展ParsedDocument以包含文件名）
+export interface UploadedFileData extends ParsedDocument {
+  fileName: string
+}
+
 export interface WorkspaceContext {
   currentProjectId?: string
   currentDocumentId?: string
   currentConversationId?: string  // 当前对话ID
   currentSpreadsheet?: Spreadsheet
   currentSpreadsheetName?: string  // Python 引擎中的表格名
-  uploadedFiles: Map<string, ParsedDocument>
+  uploadedFiles: Map<string, UploadedFileData>
   conversationHistory: Message[]
   usePython: boolean  // 是否使用 Python 引擎
 }
@@ -160,7 +166,10 @@ export class WorkspaceAgent {
     const parsed = await this.documentParser.parse(filePath)
     const id = uuidv4()
 
-    this.context.uploadedFiles.set(id, parsed)
+    this.context.uploadedFiles.set(id, {
+      ...parsed,
+      fileName: originalName,
+    })
 
     // 安全地获取内容长度
     const contentLength = parsed.content?.length ?? 0
@@ -177,6 +186,194 @@ export class WorkspaceAgent {
   }
 
   /**
+   * 检测消息中的文件路径并处理
+   */
+  private async detectAndProcessPaths(message: string): Promise<{
+    detected: boolean
+    enhancedMessage: string
+  }> {
+    // 匹配常见的文件路径格式
+    // Unix/macOS: /path/to/file 或 ~/path/to/file
+    // Windows: C:\path\to\file 或 C:/path/to/file
+    const pathPatterns = [
+      /(?:^|\s)(\/[^\s]+)/g,  // Unix 绝对路径
+      /(?:^|\s)(~\/[^\s]+)/g,  // Unix home 路径
+      /(?:^|\s)([A-Z]:[\\\/][^\s]+)/gi,  // Windows 路径
+    ]
+
+    const detectedPaths: string[] = []
+
+    for (const pattern of pathPatterns) {
+      const matches = message.match(pattern)
+      if (matches) {
+        detectedPaths.push(...matches.map(m => m.trim()))
+      }
+    }
+
+    if (detectedPaths.length === 0) {
+      return { detected: false, enhancedMessage: message }
+    }
+
+    // 处理每个检测到的路径
+    const processResults: string[] = []
+
+    for (const pathStr of detectedPaths) {
+      try {
+        // 展开 ~ 为用户主目录
+        let expandedPath = pathStr
+        if (pathStr.startsWith('~')) {
+          const homeDir = process.env.HOME || process.env.USERPROFILE || ''
+          expandedPath = pathStr.replace('~', homeDir)
+        }
+
+        // 检查路径是否存在
+        const stats = await fs.stat(expandedPath)
+
+        if (stats.isDirectory()) {
+          // 扫描目录
+          const files = await this.scanDirectory(expandedPath)
+
+          if (files.length > 0) {
+            // 批量解析文件
+            const parsedFiles = await this.batchParseFiles(files)
+
+            // 将解析结果添加到上下文
+            for (const result of parsedFiles) {
+              if (result.success && result.parsed) {
+                const id = uuidv4()
+                this.context.uploadedFiles.set(id, {
+                  ...result.parsed,
+                  fileName: result.fileName,
+                })
+              }
+            }
+
+            const successCount = parsedFiles.filter(r => r.success).length
+            processResults.push(
+              `[系统] 已自动解析目录 ${pathStr}，成功处理 ${successCount}/${files.length} 个文件`
+            )
+          } else {
+            processResults.push(`[系统] 目录 ${pathStr} 中没有找到支持的文件`)
+          }
+        } else if (stats.isFile()) {
+          // 处理单个文件
+          const ext = path.extname(expandedPath).toLowerCase()
+          const supportedExts = ['.pdf', '.docx', '.doc', '.xlsx', '.xls']
+
+          if (supportedExts.includes(ext)) {
+            try {
+              const parsed = await this.documentParser.parse(expandedPath)
+              const id = uuidv4()
+              this.context.uploadedFiles.set(id, {
+                ...parsed,
+                fileName: path.basename(expandedPath),
+              })
+              processResults.push(
+                `[系统] 已自动解析文件 ${path.basename(expandedPath)} (${parsed.type})`
+              )
+            } catch (error: any) {
+              processResults.push(
+                `[系统] 解析文件 ${pathStr} 失败: ${error.message}`
+              )
+            }
+          }
+        }
+      } catch (error: any) {
+        // 路径不存在或无法访问，忽略
+        console.log(`路径检测: ${pathStr} 无法访问`)
+      }
+    }
+
+    if (processResults.length > 0) {
+      return {
+        detected: true,
+        enhancedMessage: `${message}\n\n${processResults.join('\n')}`,
+      }
+    }
+
+    return { detected: false, enhancedMessage: message }
+  }
+
+  /**
+   * 扫描目录获取支持的文件
+   */
+  private async scanDirectory(
+    dirPath: string,
+    options: { maxDepth?: number; maxFiles?: number } = {}
+  ): Promise<string[]> {
+    const { maxDepth = 5, maxFiles = 100 } = options
+    const supportedExts = ['.pdf', '.docx', '.doc', '.xlsx', '.xls']
+    const results: string[] = []
+
+    async function scan(currentPath: string, depth: number): Promise<void> {
+      if (depth > maxDepth || results.length >= maxFiles) return
+
+      try {
+        const entries = await fs.readdir(currentPath, { withFileTypes: true })
+
+        for (const entry of entries) {
+          if (results.length >= maxFiles) break
+
+          const fullPath = path.join(currentPath, entry.name)
+
+          // 跳过隐藏文件和系统目录
+          if (entry.name.startsWith('.') || entry.name === 'node_modules') {
+            continue
+          }
+
+          if (entry.isDirectory()) {
+            await scan(fullPath, depth + 1)
+          } else if (entry.isFile()) {
+            const ext = path.extname(entry.name).toLowerCase()
+            if (supportedExts.includes(ext)) {
+              results.push(fullPath)
+            }
+          }
+        }
+      } catch (error) {
+        console.error(`扫描目录失败: ${currentPath}`, error)
+      }
+    }
+
+    await scan(dirPath, 0)
+    return results
+  }
+
+  /**
+   * 批量解析文件
+   */
+  private async batchParseFiles(filePaths: string[]): Promise<Array<{
+    filePath: string
+    fileName: string
+    success: boolean
+    parsed?: ParsedDocument
+    error?: string
+  }>> {
+    const results = []
+
+    for (const filePath of filePaths) {
+      try {
+        const parsed = await this.documentParser.parse(filePath)
+        results.push({
+          filePath,
+          fileName: path.basename(filePath),
+          success: true,
+          parsed,
+        })
+      } catch (error: any) {
+        results.push({
+          filePath,
+          fileName: path.basename(filePath),
+          success: false,
+          error: error.message,
+        })
+      }
+    }
+
+    return results
+  }
+
+  /**
    * 处理用户消息并执行操作
    */
   async processMessage(userMessage: string): Promise<{
@@ -190,13 +387,20 @@ export class WorkspaceAgent {
       await this.createConversation()
     }
 
+    // 检测并处理消息中的文件路径
+    let processedMessage = userMessage
+    const pathDetectionResult = await this.detectAndProcessPaths(userMessage)
+    if (pathDetectionResult.detected) {
+      processedMessage = pathDetectionResult.enhancedMessage
+    }
+
     // 构建系统提示
     const systemPrompt = await this.buildSystemPrompt()
 
-    // 添加用户消息到历史
+    // 添加用户消息到历史（使用处理后的消息）
     this.context.conversationHistory.push({
       role: 'user',
-      content: userMessage,
+      content: processedMessage,
     })
 
     // 构建完整的消息列表
@@ -275,6 +479,7 @@ ${pythonEnabled ? '5. 使用 Python/pandas 进行高级数据分析\n6. 执行�
 1. 你可以在一次回复中包含多个 action 代码块，它们会按顺序执行
 2. create_spreadsheet 只创建表格结构（列），必须用 add_rows 来添加实际数据
 3. 每个操作都需要单独的 \`\`\`action\`\`\` 代码块
+4. **项目要求**：创建文档、表格等操作需要在项目中进行。${!this.context.currentProjectId ? '当前未选择项目，如需创建文档/表格，请提示用户先在工作区选择或创建一个项目。' : ''}
 
 ### 表格操作
 - create_spreadsheet: 创建表格结构 { "name": "表名", "columns": [{"key": "col1", "name": "列名"}], "mergeFirstColumn": false }
@@ -381,8 +586,9 @@ ${pythonEnabled ? '5. 使用 Python/pandas 进行高级数据分析\n6. 执行�
 \`\`\`
 
 ### 数据操作
-- import_from_upload: 从上传文件导入 { "fileId": "文件ID", "sheetName": "工作表名" }
 - get_uploaded_file: 获取上传文件的完整内容 { "fileId": "文件ID" }
+  说明：当文件内容在"已上传文件"部分被截断时使用此action获取完整内容
+- import_from_upload: 从上传文件导入 { "fileId": "文件ID", "sheetName": "工作表名" }
 - fetch_api_data: 获取API数据 { "url": "API地址", "method": "GET|POST", "headers": {} }
 - sync_dingtalk_contacts: 同步钉钉通讯录 { "deptId": "部门ID(可选,不填则同步全部)", "includeSubDept": true }
   说明: 从钉钉获取企业通讯录数据并自动创建表格填充。这是内置数据同步指令，直接调用此action即可
@@ -487,10 +693,65 @@ ${pythonEnabled ? `
 
     if (this.context.uploadedFiles.size > 0) {
       prompt += `\n\n## 已上传文件\n`
-      prompt += `注意：下面只显示摘要，如需完整内容请使用 get_uploaded_file action\n`
-      for (const [id, doc] of this.context.uploadedFiles) {
-        const summary = this.documentParser.extractSummary(doc, 500)
-        prompt += `- 文件ID: ${id}, 类型: ${doc.type}\n  摘要: ${summary}\n  获取完整内容: get_uploaded_file { "fileId": "${id}" }\n\n`
+
+      const MAX_CONTENT_LENGTH = 500 // 每个文件最多显示500字符（避免token超限）
+      const MAX_EXCEL_ROWS = 10 // Excel最多显示10行（避免token超限）
+      const MAX_FILES_DETAIL = 20 // 最多显示详细内容的文件数
+      const fileCount = this.context.uploadedFiles.size
+
+      if (fileCount > MAX_FILES_DETAIL) {
+        prompt += `共 ${fileCount} 个文件。由于文件数量较多，仅显示文件列表。如需查看具体文件内容，请使用 get_uploaded_file action。\n\n`
+        for (const [id, doc] of this.context.uploadedFiles) {
+          prompt += `- ${doc.fileName} (ID: ${id}, 类型: ${doc.type})\n`
+        }
+      } else {
+        prompt += `以下是本地解析的文件内容摘要。对于内容较长的文件，如需完整内容请使用 get_uploaded_file action。\n\n`
+
+        for (const [id, doc] of this.context.uploadedFiles) {
+        prompt += `### 文件: ${doc.fileName}\n`
+        prompt += `- 文件ID: ${id}\n`
+        prompt += `- 类型: ${doc.type}\n`
+        const contentLength = doc.content?.length || 0
+        prompt += `- 内容长度: ${contentLength} 字符\n`
+        if (doc.metadata?.pages) {
+          prompt += `- 页数: ${doc.metadata.pages}\n`
+        } else if (doc.sheets) {
+          prompt += `- 工作表数: ${doc.sheets.length}\n`
+        }
+        prompt += `\n`
+
+        // 根据文档类型展示内容（限制长度）
+        if (doc.type === 'pdf' || doc.type === 'word') {
+          const content = doc.content || ''
+          if (content.length > MAX_CONTENT_LENGTH) {
+            prompt += `**内容预览（前${MAX_CONTENT_LENGTH}字符）：**\n${content.substring(0, MAX_CONTENT_LENGTH)}...\n`
+            prompt += `\n*内容较长，已截断。如需完整内容请使用: get_uploaded_file { "fileId": "${id}" }*\n`
+          } else {
+            prompt += `**完整内容：**\n${content}\n`
+          }
+        } else if (doc.type === 'excel' && doc.sheets) {
+          prompt += `**Excel 工作簿内容：**\n`
+          doc.sheets.forEach((sheet, idx) => {
+            prompt += `\n--- 工作表 ${idx + 1}: ${sheet.name} ---\n`
+            prompt += `表头：${sheet.headers.join(' | ')}\n`
+            prompt += `总行数：${sheet.rows.length}\n`
+            if (sheet.rows.length > 0) {
+              const displayRows = Math.min(sheet.rows.length, MAX_EXCEL_ROWS)
+              prompt += `\n数据内容${sheet.rows.length > MAX_EXCEL_ROWS ? `（显示前${MAX_EXCEL_ROWS}行）` : ''}：\n`
+              sheet.rows.slice(0, displayRows).forEach((row, rowIdx) => {
+                const rowData = row.map(cell =>
+                  cell !== null && cell !== undefined ? String(cell) : ''
+                ).join(' | ')
+                prompt += `${rowIdx + 1}. ${rowData}\n`
+              })
+              if (sheet.rows.length > MAX_EXCEL_ROWS) {
+                prompt += `\n*还有 ${sheet.rows.length - MAX_EXCEL_ROWS} 行数据。如需完整数据请使用: get_uploaded_file { "fileId": "${id}" }*\n`
+              }
+            }
+          })
+        }
+          prompt += `\n---\n\n`
+        }
       }
     }
 
@@ -770,11 +1031,30 @@ ${pythonEnabled ? `
           })
           break
 
-        case 'get_uploaded_file':
-          action.result = this.actionGetUploadedFile({
-            fileId: p.fileId as string,
-          })
+        case 'get_uploaded_file': {
+          const uploaded = this.context.uploadedFiles.get(p.fileId as string)
+          if (!uploaded) {
+            action.result = { error: '文件不存在或已过期' }
+          } else if (uploaded.type === 'excel') {
+            // Excel文件返回完整的sheets数据
+            action.result = {
+              fileId: p.fileId,
+              type: uploaded.type,
+              fileName: uploaded.fileName,
+              sheets: uploaded.sheets,
+            }
+          } else {
+            // PDF/Word返回完整内容
+            action.result = {
+              fileId: p.fileId,
+              type: uploaded.type,
+              fileName: uploaded.fileName,
+              content: uploaded.content,
+              contentLength: uploaded.content?.length || 0,
+            }
+          }
           break
+        }
 
         // 外部工具调用
         case 'use_tool':
@@ -3007,34 +3287,6 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
     }
   }
 
-  /**
-   * 获取上传文件的完整内容
-   */
-  private actionGetUploadedFile(params: { fileId: string }) {
-    const uploaded = this.context.uploadedFiles.get(params.fileId)
-    if (!uploaded) {
-      throw new Error('上传文件不存在或已过期')
-    }
-
-    // 根据文件类型返回不同格式的内容
-    if (uploaded.type === 'excel') {
-      return {
-        fileId: params.fileId,
-        type: uploaded.type,
-        sheetNames: uploaded.metadata?.sheetNames || [],
-        sheets: uploaded.sheets || {},
-        summary: '使用 import_from_upload 将表格数据导入到当前表格',
-      }
-    }
-
-    // 文本类内容（PDF、Word、文本等）
-    return {
-      fileId: params.fileId,
-      type: uploaded.type,
-      content: uploaded.content || '',
-      contentLength: uploaded.content?.length || 0,
-    }
-  }
 
   /**
    * 获取表格的完整数据

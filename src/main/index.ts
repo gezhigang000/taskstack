@@ -514,6 +514,104 @@ ipcMain.handle('file:upload', async (_event, filePath) => {
   return workspaceAgent.handleUpload(destPath, fileName)
 })
 
+// 递归扫描目录，返回所有支持的文件
+async function scanDirectoryRecursive(
+  dirPath: string,
+  supportedExts: string[],
+  options: { maxDepth?: number; maxFiles?: number } = {}
+): Promise<string[]> {
+  const { maxDepth = 5, maxFiles = 100 } = options
+  const results: string[] = []
+
+  async function scan(currentPath: string, depth: number) {
+    if (depth > maxDepth || results.length >= maxFiles) return
+
+    try {
+      const entries = await fs.readdir(currentPath, { withFileTypes: true })
+
+      for (const entry of entries) {
+        if (results.length >= maxFiles) break
+
+        const fullPath = path.join(currentPath, entry.name)
+
+        // 跳过隐藏文件和系统目录
+        if (entry.name.startsWith('.') || entry.name === 'node_modules') {
+          continue
+        }
+
+        if (entry.isDirectory()) {
+          await scan(fullPath, depth + 1)
+        } else if (entry.isFile()) {
+          const ext = path.extname(entry.name).toLowerCase()
+          if (supportedExts.includes(ext)) {
+            results.push(fullPath)
+          }
+        }
+      }
+    } catch (error) {
+      console.error(`扫描目录失败: ${currentPath}`, error)
+    }
+  }
+
+  await scan(dirPath, 0)
+  return results
+}
+
+ipcMain.handle('file:stat', async (_event, filePath) => {
+  try {
+    const stats = await fs.stat(filePath)
+    return {
+      isFile: stats.isFile(),
+      isDirectory: stats.isDirectory(),
+      size: stats.size,
+      mtime: stats.mtime,
+    }
+  } catch (error: any) {
+    throw new Error(`无法访问路径: ${error.message}`)
+  }
+})
+
+ipcMain.handle('file:scanDirectory', async (_event, dirPath, options) => {
+  const supportedExts = ['.pdf', '.docx', '.doc', '.xlsx', '.xls']
+  return scanDirectoryRecursive(dirPath, supportedExts, options)
+})
+
+ipcMain.handle('file:batchParse', async (_event, filePaths) => {
+  if (!documentParser) throw new Error('Document parser not initialized')
+
+  const results = []
+  const total = filePaths.length
+
+  for (let i = 0; i < filePaths.length; i++) {
+    try {
+      const filePath = filePaths[i]
+      const parsed = await documentParser.parse(filePath)
+      results.push({
+        filePath,
+        fileName: path.basename(filePath),
+        success: true,
+        parsed,
+      })
+
+      // 发送进度事件
+      mainWindow?.webContents.send('file:parseProgress', {
+        current: i + 1,
+        total,
+        fileName: path.basename(filePath),
+      })
+    } catch (error: any) {
+      results.push({
+        filePath: filePaths[i],
+        fileName: path.basename(filePaths[i]),
+        success: false,
+        error: error.message,
+      })
+    }
+  }
+
+  return results
+})
+
 // ============ IPC 处理器 - 工作空间代理 ============
 
 ipcMain.handle('workspace:setProject', async (_event, projectId) => {

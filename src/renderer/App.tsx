@@ -16,6 +16,7 @@ const providerNames: Record<string, string> = {
   claude: 'Claude',
   qwen: '通义千问',
   deepseek: 'DeepSeek',
+  custom: '自定义',
 }
 
 export default function App() {
@@ -49,6 +50,19 @@ export default function App() {
               break
             case 'deepseek':
               modelName = ai.deepseek?.defaultModel || 'deepseek-chat'
+              break
+            case 'custom':
+              // 查找当前选中的自定义配置
+              if (ai.defaultCustomConfigId && ai.customConfigs) {
+                const customConfig = ai.customConfigs.find(c => c.id === ai.defaultCustomConfigId)
+                if (customConfig) {
+                  modelName = `${customConfig.name} (${customConfig.modelId})`
+                } else {
+                  modelName = '未找到配置'
+                }
+              } else {
+                modelName = '未配置'
+              }
               break
           }
 
