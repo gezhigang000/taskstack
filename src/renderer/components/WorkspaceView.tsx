@@ -107,6 +107,7 @@ export function WorkspaceView() {
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
   const [isProcessing, setIsProcessing] = useState(false)
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null)
   const [showNewProject, setShowNewProject] = useState(false)
   const [newProjectName, setNewProjectName] = useState('')
   const messagesEndRef = useRef<HTMLDivElement>(null)
@@ -144,6 +145,9 @@ export function WorkspaceView() {
   const [chatHeight, setChatHeight] = useState(200)
   const [isDragging, setIsDragging] = useState(false)
   const chatContainerRef = useRef<HTMLDivElement>(null)
+
+  // 公式显示切换
+  const [showFormulas, setShowFormulas] = useState(false)
 
   // 对话状态
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null)
@@ -587,10 +591,8 @@ export function WorkspaceView() {
       const rowData: any[] = []
       for (let c = norm.startCol; c <= norm.endCol; c++) {
         const colKey = spreadsheet.columns[c]?.key
-        // 使用格式化后的显示值（如果有），否则使用原始值
-        // 这样复制公式单元格时会复制计算结果而非公式本身
-        const formattedCell = formattedSpreadsheet?.rows[r]?.[colKey]
-        const value = formattedCell?.formatted ?? spreadsheet.rows[r]?.[colKey] ?? ''
+        // 根据 showFormulas 状态决定复制公式还是结果
+        const value = getCellDisplayValue(r, colKey)
         rowData.push(value)
       }
       data.push(rowData)
@@ -1151,6 +1153,20 @@ export function WorkspaceView() {
     }
   }
 
+  // 复制消息内容
+  const handleCopyMessage = async (messageId: string, content: string) => {
+    try {
+      await window.taskstack.clipboard.writeText(content)
+      setCopiedMessageId(messageId)
+      // 2秒后清除复制状态
+      setTimeout(() => {
+        setCopiedMessageId(null)
+      }, 2000)
+    } catch (error) {
+      console.error('复制失败:', error)
+    }
+  }
+
   const handleSend = async () => {
     if (!input.trim() || isProcessing) return
     if (!currentProject) {
@@ -1682,6 +1698,20 @@ export function WorkspaceView() {
     return row[columnKey] ?? ''
   }
 
+  // 获取单元格的显示值（根据 showFormulas 切换显示公式或结果）
+  const getCellDisplayValue = (rowIndex: number, columnKey: string): string => {
+    const formattedCell = getFormattedCellValue(rowIndex, columnKey)
+    const rawValue = getRawCellValue(rowIndex, columnKey)
+
+    // 如果显示公式模式，直接返回原始值
+    if (showFormulas) {
+      return rawValue !== null && rawValue !== undefined ? String(rawValue) : ''
+    }
+
+    // 否则返回格式化后的值（计算结果）
+    return formattedCell?.formatted ?? (rawValue !== null && rawValue !== undefined ? String(rawValue) : '')
+  }
+
   return (
     <div className="h-full flex overflow-hidden">
       {/* 左侧 - 项目、分类和文档列表 */}
@@ -2082,6 +2112,16 @@ export function WorkspaceView() {
               </div>
               <div className="w-px h-4 bg-paper-400 mx-1" />
 
+              {/* 公式显示切换 */}
+              <button
+                onClick={() => setShowFormulas(!showFormulas)}
+                className={`px-2 py-1 rounded hover:bg-paper-300 ${showFormulas ? 'bg-primary-100 text-primary-600 font-medium' : ''}`}
+                title={showFormulas ? '显示计算结果' : '显示公式'}
+              >
+                {showFormulas ? 'ƒx 公式' : '# 结果'}
+              </button>
+              <div className="w-px h-4 bg-paper-400 mx-1" />
+
               {/* 筛选状态 */}
               {Object.keys(filters).length > 0 && (
                 <span className="text-primary-600">
@@ -2244,7 +2284,7 @@ export function WorkspaceView() {
                                 {spreadsheet.columns.map((col, colIndex) => {
                                   const formattedCell = getFormattedCellValue(rowIndex, col.key)
                                   const rawValue = getRawCellValue(rowIndex, col.key)
-                                  const displayValue = formattedCell?.formatted ?? (rawValue !== null && rawValue !== undefined ? String(rawValue) : '')
+                                  const displayValue = getCellDisplayValue(rowIndex, col.key)
                                   const isFormula = formattedCell?.isFormula || (typeof rawValue === 'string' && rawValue.startsWith('='))
                                   const hasError = formattedCell?.error
                                   const colWidth = columnWidths[col.key] || 128
@@ -2370,7 +2410,7 @@ export function WorkspaceView() {
                             const masterCol = spreadsheet.columns[merged.startCol]
                             const formattedCell = getFormattedCellValue(merged.startRow, masterCol.key)
                             const rawValue = getRawCellValue(merged.startRow, masterCol.key)
-                            const displayValue = formattedCell?.formatted ?? String(rawValue ?? '')
+                            const displayValue = getCellDisplayValue(merged.startRow, masterCol.key)
                             const isFormula = formattedCell?.isFormula || (typeof rawValue === 'string' && rawValue.startsWith('='))
                             const hasError = formattedCell?.error
                             const isSelected = isCellSelected(merged.startRow, merged.startCol)
@@ -2580,14 +2620,26 @@ export function WorkspaceView() {
                   key={msg.id}
                   className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
-                  <div
-                    className={`max-w-[85%] rounded px-2 py-1 text-xs ${
-                      msg.role === 'user'
-                        ? 'bg-primary-600 text-white'
-                        : 'bg-paper-300 text-ink-700'
-                    }`}
-                  >
-                    <span className="whitespace-pre-wrap">{msg.content}</span>
+                  <div className={`max-w-[85%] ${msg.role === 'assistant' ? 'group relative' : ''}`}>
+                    <div
+                      className={`rounded px-2 py-1 text-xs ${
+                        msg.role === 'user'
+                          ? 'bg-primary-600 text-white'
+                          : 'bg-paper-300 text-ink-700'
+                      }`}
+                    >
+                      <span className="whitespace-pre-wrap">{msg.content}</span>
+                    </div>
+                    {/* AI 消息的复制按钮 */}
+                    {msg.role === 'assistant' && (
+                      <button
+                        onClick={() => handleCopyMessage(msg.id, msg.content)}
+                        className="absolute -right-8 top-0 opacity-0 group-hover:opacity-100 transition-opacity bg-white hover:bg-paper-100 border border-paper-300 rounded px-1.5 py-0.5 text-[10px] text-ink-600 hover:text-ink-800"
+                        title="复制"
+                      >
+                        {copiedMessageId === msg.id ? '✓' : '📋'}
+                      </button>
+                    )}
                   </div>
                 </div>
               ))

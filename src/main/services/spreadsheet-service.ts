@@ -252,7 +252,14 @@ export class SpreadsheetService {
     sheetName?: string
   ): Promise<Spreadsheet> {
     const buffer = await fs.readFile(filePath)
-    const workbook = XLSX.read(buffer, { type: 'buffer' })
+    // 重要：必须指定这些选项才能读取公式
+    const workbook = XLSX.read(buffer, {
+      type: 'buffer',
+      cellFormula: true,
+      cellNF: true,
+      cellStyles: true,
+      sheetStubs: true
+    })
 
     const targetSheet = sheetName || workbook.SheetNames[0]
     const sheet = workbook.Sheets[targetSheet]
@@ -275,14 +282,67 @@ export class SpreadsheetService {
       type: 'text' as const,
     }))
 
-    // 其余行作为数据
-    const rows: SpreadsheetRow[] = jsonData.slice(1).map(row => {
-      const rowData: SpreadsheetRow = {}
-      columns.forEach((col, i) => {
-        rowData[col.key] = row[i]
+    // 将Excel列名转换为列索引的映射（A->0, B->1, ...）
+    const excelColToIndex = (col: string): number => {
+      let index = 0
+      for (let i = 0; i < col.length; i++) {
+        index = index * 26 + (col.charCodeAt(i) - 64)
+      }
+      return index - 1
+    }
+
+    // 将Excel公式转换为内部格式（将单元格引用转换为列key）
+    const convertExcelFormulaToInternal = (formula: string): string => {
+      if (!formula || !formula.startsWith('=')) {
+        return formula
+      }
+
+      let result = formula
+      // 匹配Excel单元格引用（如 A2, B3, $A$2）
+      const cellRefRegex = /\$?([A-Z]+)\$?(\d+)/g
+      result = result.replace(cellRefRegex, (match, col, row) => {
+        const colIndex = excelColToIndex(col)
+        const refRowIndex = parseInt(row) - 2 // -2 因为有表头且Excel从1开始
+        if (colIndex >= 0 && colIndex < columns.length) {
+          return `${columns[colIndex].key}:${refRowIndex}`
+        }
+        return match
       })
-      return rowData
-    })
+
+      return result
+    }
+
+    // 读取数据行，包括公式
+    const rows: SpreadsheetRow[] = []
+    let formulaCount = 0
+    for (let rowIndex = 1; rowIndex < jsonData.length; rowIndex++) {
+      const rowData: SpreadsheetRow = {}
+      columns.forEach((col, colIndex) => {
+        const cellAddress = XLSX.utils.encode_cell({ r: rowIndex, c: colIndex })
+        const cell = sheet[cellAddress]
+
+        if (cell) {
+          console.log(`[Spreadsheet] 📖 读取单元格 ${cellAddress}:`, JSON.stringify(cell))
+          // 优先使用公式，如果单元格包含公式
+          if (cell.f) {
+            const internalFormula = convertExcelFormulaToInternal('=' + cell.f)
+            rowData[col.key] = internalFormula
+            formulaCount++
+            console.log(`[Spreadsheet] ✅ 读取公式: ${cellAddress} = ${cell.f} -> ${internalFormula}`)
+          } else {
+            // 否则使用值
+            rowData[col.key] = cell.v !== undefined ? cell.v : ''
+            console.log(`[Spreadsheet] ❌ 无公式: ${cellAddress}, value =`, cell.v)
+          }
+        } else {
+          rowData[col.key] = ''
+        }
+      })
+      rows.push(rowData)
+    }
+
+    console.log(`[Spreadsheet] 从Excel导入完成: ${targetSheet}, 共 ${rows.length} 行, ${formulaCount} 个公式`)
+
 
     return {
       columns,
@@ -304,16 +364,89 @@ export class SpreadsheetService {
   ): Promise<void> {
     const workbook = XLSX.utils.book_new()
 
+    // 创建列名到列索引的映射（A, B, C...）
+    const colKeyToIndex = new Map<string, number>()
+    spreadsheet.columns.forEach((col, index) => {
+      colKeyToIndex.set(col.key, index)
+    })
+
+    // 将列索引转换为Excel列名（0->A, 1->B, ..., 25->Z, 26->AA）
+    const getExcelColumnName = (index: number): string => {
+      let name = ''
+      while (index >= 0) {
+        name = String.fromCharCode(65 + (index % 26)) + name
+        index = Math.floor(index / 26) - 1
+      }
+      return name
+    }
+
+    // 将公式中的列名:行号转换为Excel单元格引用
+    const convertFormulaToExcel = (formula: string): string => {
+      if (!formula || !formula.startsWith('=')) {
+        return formula
+      }
+
+      let result = formula
+      // 匹配 列名:行号 格式 (如 actual_sales:0, collection_rate:1)
+      spreadsheet.columns.forEach((col) => {
+        const colIndex = colKeyToIndex.get(col.key)
+        if (colIndex !== undefined) {
+          const excelCol = getExcelColumnName(colIndex)
+          // 匹配 列名:数字 的格式
+          const regex = new RegExp(`\\b${col.key}:(\\d+)\\b`, 'g')
+          result = result.replace(regex, (_match, refRowIndex) => {
+            const excelRow = parseInt(refRowIndex) + 2 // +2 因为有表头且Excel从1开始
+            return `${excelCol}${excelRow}`
+          })
+        }
+      })
+
+      return result
+    }
+
     // 构建数据数组
     const headers = spreadsheet.columns.map(c => c.name)
     const data = [headers]
 
-    for (const row of spreadsheet.rows) {
-      const rowData = spreadsheet.columns.map(c => row[c.key] ?? '')
+    for (let rowIndex = 0; rowIndex < spreadsheet.rows.length; rowIndex++) {
+      const row = spreadsheet.rows[rowIndex]
+      const rowData = spreadsheet.columns.map(c => {
+        const value = row[c.key]
+        // 对于公式，在数据数组中先放空字符串，稍后通过 cell.f 设置
+        if (typeof value === 'string' && value.startsWith('=')) {
+          return ''
+        }
+        return value ?? ''
+      })
       data.push(rowData)
     }
 
     const sheet = XLSX.utils.aoa_to_sheet(data)
+
+    // 设置单元格类型为公式
+    let savedFormulaCount = 0
+    for (let rowIndex = 0; rowIndex < spreadsheet.rows.length; rowIndex++) {
+      const row = spreadsheet.rows[rowIndex]
+      spreadsheet.columns.forEach((col, colIndex) => {
+        const value = row[col.key]
+        if (typeof value === 'string' && value.startsWith('=')) {
+          const cellAddress = XLSX.utils.encode_cell({ r: rowIndex + 1, c: colIndex })
+          const cell = sheet[cellAddress]
+          if (cell) {
+            // 设置为公式类型
+            const excelFormula = convertFormulaToExcel(value).substring(1) // 移除开头的=
+            console.log(`[Spreadsheet] 💾 保存公式前 ${cellAddress}:`, JSON.stringify(cell))
+            cell.f = excelFormula
+            delete cell.v // 删除值，让Excel计算
+            delete cell.w // 删除格式化值
+            savedFormulaCount++
+            console.log(`[Spreadsheet] 💾 保存公式后 ${cellAddress}:`, JSON.stringify(cell))
+            console.log(`[Spreadsheet] 保存公式: ${cellAddress} = ${value} -> ${excelFormula}`)
+          }
+        }
+      })
+    }
+    console.log(`[Spreadsheet] 导出到Excel完成: ${filePath}, 共保存 ${savedFormulaCount} 个公式`)
 
     // 设置列宽
     const colWidths = spreadsheet.columns.map(c => ({

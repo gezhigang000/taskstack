@@ -412,6 +412,12 @@ export class WorkspaceAgent {
     // 调用 AI
     const aiResponse = await this.aiService.chat(messages)
 
+    // 添加调试日志
+    console.log('[WorkspaceAgent] AI原始响应（前500字符）:', aiResponse.substring(0, 500))
+    console.log('[WorkspaceAgent] AI响应是否包含"excel":', aiResponse.toLowerCase().includes('excel'))
+    console.log('[WorkspaceAgent] AI响应是否包含"create_spreadsheet":', aiResponse.includes('create_spreadsheet'))
+    console.log('[WorkspaceAgent] AI响应是否包含"create_document":', aiResponse.includes('create_document'))
+
     // 解析 AI 响应中的操作指令
     const { textResponse, actions } = this.parseAIResponse(aiResponse)
 
@@ -456,6 +462,23 @@ export class WorkspaceAgent {
 
     let prompt = `你是 TaskStack 的 AI 工作助手，可以帮助用户管理项目和文档。
 
+## ⚠️ 关键规则（必须严格遵守）
+
+**当用户提到以下任何关键词时，必须使用 create_spreadsheet 创建电子表格，绝对不能使用 create_document：**
+- "Excel"、"excel"、"Excel表"、"excel表"
+- "电子表格"、"数据表"、"表格"、"工作表"
+- "计算"、"公式"、"统计表"、"工资表"、"业绩表"
+- 任何需要行列数据结构的需求
+
+**示例：**
+- 用户说："整理成一份可以计算员工业绩的excel表" → 使用 create_spreadsheet + add_rows
+- 用户说："根据xxx.md创建excel表" → 使用 create_spreadsheet + add_rows
+- 用户说："生成工资计算表" → 使用 create_spreadsheet + add_rows
+
+**违规示例（绝对禁止）：**
+- ❌ 用户要求 "excel表" 时使用 create_document
+- ❌ 用户要求 "计算表" 时使用 create_document
+
 ## 你的能力
 1. 创建和管理电子表格
 2. 解析上传的 PDF、Word、Excel 文件
@@ -480,6 +503,7 @@ ${pythonEnabled ? '5. 使用 Python/pandas 进行高级数据分析\n6. 执行�
 2. create_spreadsheet 只创建表格结构（列），必须用 add_rows 来添加实际数据
 3. 每个操作都需要单独的 \`\`\`action\`\`\` 代码块
 4. **项目要求**：创建文档、表格等操作需要在项目中进行。${!this.context.currentProjectId ? '当前未选择项目，如需创建文档/表格，请提示用户先在工作区选择或创建一个项目。' : ''}
+5. **关键判断**：当用户说 "Excel表"、"电子表格"、"计算表"、"工资表"、"数据表" 或需要"计算"、"公式"时，必须使用 create_spreadsheet，不要使用 create_document！
 
 ### 表格操作
 - create_spreadsheet: 创建表格结构 { "name": "表名", "columns": [{"key": "col1", "name": "列名"}], "mergeFirstColumn": false }
@@ -491,7 +515,12 @@ ${pythonEnabled ? '5. 使用 Python/pandas 进行高级数据分析\n6. 执行�
 - add_column: 添加单列 { "key": "列key", "name": "列名", "type": "text|number|date" }
 - add_columns: 批量添加多列 { "columns": [{"key": "col1", "name": "列名1"}, {"key": "col2", "name": "列名2"}] }
 - add_rows: 添加数据行（必须在创建表格后使用）{ "rows": [{"col1": "值1", "col2": "值2"}] }
+  **⚠️ 关键规则**：如果某些列需要公式计算（如提成、合计、完成率等），必须在 add_rows 时就包含公式！
+  - ✅ 正确：{"type": "add_rows", "params": {"rows": [{"name": "张三", "sales": "10000", "commission": "=sales:0*0.1", "total": "=sales:0+commission:0"}]}}
+  - ❌ 错误：先 add_rows 只添加 name 和 sales，再用 update_cell 设置 commission 和 total
+  - 原因：分开操作会导致公式丢失！
 - update_cell: 更新单元格 { "row": 0, "column": "col1", "value": "新值" }
+  ⚠️ 禁止用 update_cell 设置公式！公式必须在 add_rows 时就包含
 - update_column: 批量修改整列的值 { "column": "col1或列名", "value": "新值" }
   示例：将第二列所有值改为"证书" -> { "column": 1, "value": "证书" } 或 { "column": "列名", "value": "证书" }
   column 可以是列索引（从0开始的数字）、列key 或列名
@@ -557,7 +586,7 @@ ${pythonEnabled ? '5. 使用 Python/pandas 进行高级数据分析\n6. 执行�
 {"type": "update_cell", "params": {"row": 5, "column": "total", "value": "=SUM(price:0-4)"}}
 \`\`\`
 
-示例：创建带数据的表格需要两步：
+示例1：创建带数据的表格（无公式）
 \`\`\`action
 {"type": "create_spreadsheet", "params": {"name": "我的表格", "columns": [{"key": "name", "name": "姓名"}]}}
 \`\`\`
@@ -565,11 +594,47 @@ ${pythonEnabled ? '5. 使用 Python/pandas 进行高级数据分析\n6. 执行�
 {"type": "add_rows", "params": {"rows": [{"name": "张三"}, {"name": "李四"}]}}
 \`\`\`
 
+示例2：创建带公式的表格（直接在 add_rows 中包含公式）
+\`\`\`action
+{"type": "create_spreadsheet", "params": {"name": "销售统计表", "columns": [
+  {"key": "name", "name": "姓名"},
+  {"key": "sales", "name": "销售额"},
+  {"key": "commission", "name": "提成"}
+]}}
+\`\`\`
+\`\`\`action
+{"type": "add_rows", "params": {"rows": [
+  {"name": "张三", "sales": "10000", "commission": "=sales:0*0.1"},
+  {"name": "李四", "sales": "20000", "commission": "=sales:1*0.1"},
+  {"name": "汇总", "sales": "=SUM(sales:0-1)", "commission": "=SUM(commission:0-1)"}
+]}}
+\`\`\`
+
 ### 文档操作（Markdown/文本格式）
 - create_document: 创建 Markdown 文档（用于报告、说明、分析等文本内容）{ "name": "文档名.md", "content": "Markdown 格式内容" }
   使用场景：评估报告、分析报告、总结文档、说明文档等
+  ⚠️ 重要限制：绝对不能用于创建 Excel、电子表格、数据表、计算表！这些必须用 create_spreadsheet
   注意：content 必须是纯文本或 Markdown，不能是二进制数据
 - generate_report: 生成报告 { "title": "标题", "sources": ["file_id1"], "outline": "大纲" }
+
+**重要判断规则 - 何时使用 create_spreadsheet vs create_document**：
+
+必须使用 create_spreadsheet（电子表格）的情况：
+1. 用户明确提到 "Excel"、"excel表"、"电子表格"、"表格"、"数据表"
+2. 需要进行计算、使用公式、数据汇总（如"计算员工业绩"、"工资表"、"统计表"）
+3. 需要结构化的行列数据（如员工名单、销售数据、财务报表）
+4. 需要批量录入数据或导入数据
+
+必须使用 create_document（Markdown文档）的情况：
+1. 用户明确提到 "报告"、"分析文档"、"说明文档"、"评估报告"
+2. 内容以文字叙述为主，不是结构化数据
+3. 需要段落、标题、列表等文本排版
+
+**示例对比**：
+- ❌ 错误："创建一个可以计算员工业绩的excel表" -> 不要用 create_document
+- ✅ 正确："创建一个可以计算员工业绩的excel表" -> 使用 create_spreadsheet + add_rows
+- ✅ 正确："生成一份关于销售业绩的分析报告" -> 使用 create_document
+- ✅ 正确："根据xxx.md整理成一份excel表" -> 使用 create_spreadsheet + add_rows（不是 create_document）
 
 **重要**：当用户要求既要"报告"又要"表格"时（如"生成评估报告并创建面试表"）：
 1. 先用 create_document 创建 Markdown 格式的报告文档
@@ -1401,6 +1466,19 @@ ${pythonEnabled ? `
 
     console.log('[WorkspaceAgent] 映射后第一行:', mappedRows.length > 0 ? JSON.stringify(mappedRows[0]) : 'empty')
 
+    // 检查并记录包含公式的单元格
+    const formulaCells: string[] = []
+    mappedRows.forEach((row, rowIdx) => {
+      Object.entries(row).forEach(([key, value]) => {
+        if (typeof value === 'string' && value.startsWith('=')) {
+          formulaCells.push(`row${rowIdx}[${key}]="${value}"`)
+        }
+      })
+    })
+    if (formulaCells.length > 0) {
+      console.log('[WorkspaceAgent] 📊 检测到公式单元格:', formulaCells.join(', '))
+    }
+
     this.context.currentSpreadsheet = this.spreadsheetService.addRows(
       this.context.currentSpreadsheet,
       mappedRows
@@ -1419,6 +1497,10 @@ ${pythonEnabled ? `
     if (!this.context.currentSpreadsheet) {
       throw new Error('没有打开的表格')
     }
+
+    // 记录是否在更新公式
+    const isFormula = typeof params.value === 'string' && params.value.startsWith('=')
+    console.log(`[WorkspaceAgent] update_cell: row=${params.row}, col=${params.column}, value="${params.value}"${isFormula ? ' 📊公式' : ''}`)
 
     this.context.currentSpreadsheet = this.spreadsheetService.updateCells(
       this.context.currentSpreadsheet,
