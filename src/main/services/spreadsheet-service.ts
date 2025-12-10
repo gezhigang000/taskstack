@@ -585,20 +585,40 @@ export class SpreadsheetService {
   // ============ 公式引擎相关方法 ============
 
   /**
-   * 创建公式计算上下文
+   * 创建公式计算上下文（带循环引用检测）
    */
   createFormulaContext(
     spreadsheet: Spreadsheet,
-    tableGetter?: TableGetter
+    tableGetter?: TableGetter,
+    evaluationStack?: Set<string>
   ): FormulaContext {
+    // 如果没有提供计算栈，创建一个新的
+    const stack = evaluationStack || new Set<string>()
+
     return {
       getCell: (column: string, row: number): CellValue => {
         if (row < 0 || row >= spreadsheet.rows.length) return null
         const value = spreadsheet.rows[row]?.[column]
+
         // 如果是公式，递归计算
         if (FormulaEngine.isFormula(value)) {
-          const result = this.evaluateCell(spreadsheet, row, column, tableGetter)
-          return result.value
+          const cellId = `${spreadsheet.id || 'default'}:${column}:${row}`
+
+          // 检查循环引用
+          if (stack.has(cellId)) {
+            throw new Error('#REF! 循环引用')
+          }
+
+          // 添加到计算栈
+          stack.add(cellId)
+
+          try {
+            const result = this.evaluateCellWithStack(spreadsheet, row, column, tableGetter, stack)
+            return result.value
+          } finally {
+            // 计算完成后从栈中移除
+            stack.delete(cellId)
+          }
         }
         return value
       },
@@ -607,8 +627,19 @@ export class SpreadsheetService {
         return spreadsheet.rows.map((row, idx) => {
           const value = row[column]
           if (FormulaEngine.isFormula(value)) {
-            const result = this.evaluateCell(spreadsheet, idx, column, tableGetter)
-            return result.value
+            const cellId = `${spreadsheet.id || 'default'}:${column}:${idx}`
+
+            if (stack.has(cellId)) {
+              throw new Error('#REF! 循环引用')
+            }
+
+            stack.add(cellId)
+            try {
+              const result = this.evaluateCellWithStack(spreadsheet, idx, column, tableGetter, stack)
+              return result.value
+            } finally {
+              stack.delete(cellId)
+            }
           }
           return value
         })
@@ -625,8 +656,19 @@ export class SpreadsheetService {
           const rowValues: CellValue[] = []
           const value = spreadsheet.rows[r]?.[startCol]
           if (FormulaEngine.isFormula(value)) {
-            const result = this.evaluateCell(spreadsheet, r, startCol, tableGetter)
-            rowValues.push(result.value)
+            const cellId = `${spreadsheet.id || 'default'}:${startCol}:${r}`
+
+            if (stack.has(cellId)) {
+              throw new Error('#REF! 循环引用')
+            }
+
+            stack.add(cellId)
+            try {
+              const result = this.evaluateCellWithStack(spreadsheet, r, startCol, tableGetter, stack)
+              rowValues.push(result.value)
+            } finally {
+              stack.delete(cellId)
+            }
           } else {
             rowValues.push(value)
           }
@@ -642,8 +684,19 @@ export class SpreadsheetService {
             if (row < 0 || row >= table.rows.length) return null
             const value = table.rows[row]?.[column]
             if (FormulaEngine.isFormula(value)) {
-              const result = this.evaluateCell(table, row, column, tableGetter)
-              return result.value
+              const cellId = `${tableId}:${column}:${row}`
+
+              if (stack.has(cellId)) {
+                throw new Error('#REF! 循环引用')
+              }
+
+              stack.add(cellId)
+              try {
+                const result = this.evaluateCellWithStack(table, row, column, tableGetter, stack)
+                return result.value
+              } finally {
+                stack.delete(cellId)
+              }
             }
             return value
           }
@@ -656,14 +709,47 @@ export class SpreadsheetService {
             return table.rows.map((row, idx) => {
               const value = row[column]
               if (FormulaEngine.isFormula(value)) {
-                const result = this.evaluateCell(table, idx, column, tableGetter)
-                return result.value
+                const cellId = `${tableId}:${column}:${idx}`
+
+                if (stack.has(cellId)) {
+                  throw new Error('#REF! 循环引用')
+                }
+
+                stack.add(cellId)
+                try {
+                  const result = this.evaluateCellWithStack(table, idx, column, tableGetter, stack)
+                  return result.value
+                } finally {
+                  stack.delete(cellId)
+                }
               }
               return value
             })
           }
         : undefined,
+
+      evaluationStack: stack,
     }
+  }
+
+  /**
+   * 带计算栈的单元格计算（用于循环引用检测）
+   */
+  private evaluateCellWithStack(
+    spreadsheet: Spreadsheet,
+    rowIndex: number,
+    columnKey: string,
+    tableGetter?: TableGetter,
+    evaluationStack?: Set<string>
+  ): { value: CellValue; error?: string; formula?: string } {
+    const rawValue = spreadsheet.rows[rowIndex]?.[columnKey]
+
+    if (!FormulaEngine.isFormula(rawValue)) {
+      return { value: rawValue }
+    }
+
+    const context = this.createFormulaContext(spreadsheet, tableGetter, evaluationStack)
+    return FormulaEngine.evaluate(rawValue, context)
   }
 
   /**
@@ -895,27 +981,88 @@ export class SpreadsheetService {
     example: string
   }> {
     return [
+      // 聚合函数
       { name: 'SUM', description: '求和', syntax: 'SUM(值1, 值2, ...)', example: '=SUM(col1:0-10)' },
       { name: 'AVG', description: '平均值', syntax: 'AVG(值1, 值2, ...)', example: '=AVG(col1:*)' },
       { name: 'COUNT', description: '计数（数字）', syntax: 'COUNT(值1, 值2, ...)', example: '=COUNT(col1:*)' },
       { name: 'COUNTA', description: '计数（非空）', syntax: 'COUNTA(值1, 值2, ...)', example: '=COUNTA(col1:*)' },
       { name: 'MAX', description: '最大值', syntax: 'MAX(值1, 值2, ...)', example: '=MAX(col1:*)' },
       { name: 'MIN', description: '最小值', syntax: 'MIN(值1, 值2, ...)', example: '=MIN(col1:*)' },
+      { name: 'MEDIAN', description: '中位数', syntax: 'MEDIAN(值1, 值2, ...)', example: '=MEDIAN(col1:*)' },
+      { name: 'STDEV', description: '标准差', syntax: 'STDEV(值1, 值2, ...)', example: '=STDEV(col1:*)' },
+      { name: 'VAR', description: '方差', syntax: 'VAR(值1, 值2, ...)', example: '=VAR(col1:*)' },
+      { name: 'RANK', description: '排名', syntax: 'RANK(值, 范围, [排序])', example: '=RANK(col1:0, col1:*, 0)' },
+      { name: 'PERCENTILE', description: '百分位数', syntax: 'PERCENTILE(数组, k)', example: '=PERCENTILE(col1:*, 0.75)' },
+
+      // 条件聚合函数
+      { name: 'SUMIF', description: '条件求和', syntax: 'SUMIF(范围, 条件, [求和范围])', example: '=SUMIF(col1:*, ">100", col2:*)' },
+      { name: 'COUNTIF', description: '条件计数', syntax: 'COUNTIF(范围, 条件)', example: '=COUNTIF(col1:*, "完成")' },
+      { name: 'AVERAGEIF', description: '条件平均', syntax: 'AVERAGEIF(范围, 条件, [平均范围])', example: '=AVERAGEIF(col1:*, ">0", col2:*)' },
+      { name: 'SUMIFS', description: '多条件求和', syntax: 'SUMIFS(求和范围, 条件范围1, 条件1, ...)', example: '=SUMIFS(col3:*, col1:*, ">100", col2:*, "是")' },
+      { name: 'COUNTIFS', description: '多条件计数', syntax: 'COUNTIFS(条件范围1, 条件1, ...)', example: '=COUNTIFS(col1:*, ">100", col2:*, "是")' },
+      { name: 'AVERAGEIFS', description: '多条件平均', syntax: 'AVERAGEIFS(平均范围, 条件范围1, 条件1, ...)', example: '=AVERAGEIFS(col3:*, col1:*, ">100", col2:*, "是")' },
+
+      // 数学函数
       { name: 'ROUND', description: '四舍五入', syntax: 'ROUND(数值, 小数位)', example: '=ROUND(col1:0, 2)' },
-      { name: 'IF', description: '条件判断', syntax: 'IF(条件, 真值, 假值)', example: '=IF(col1:0, "是", "否")' },
-      { name: 'CONCAT', description: '文本连接', syntax: 'CONCAT(文本1, 文本2, ...)', example: '=CONCAT(col1:0, "-", col2:0)' },
-      { name: 'NOW', description: '当前时间', syntax: 'NOW()', example: '=NOW()' },
-      { name: 'TODAY', description: '当前日期', syntax: 'TODAY()', example: '=TODAY()' },
-      { name: 'YEAR', description: '提取年份', syntax: 'YEAR(日期)', example: '=YEAR(col1:0)' },
-      { name: 'MONTH', description: '提取月份', syntax: 'MONTH(日期)', example: '=MONTH(col1:0)' },
-      { name: 'DAY', description: '提取日期', syntax: 'DAY(日期)', example: '=DAY(col1:0)' },
       { name: 'ABS', description: '绝对值', syntax: 'ABS(数值)', example: '=ABS(col1:0)' },
       { name: 'SQRT', description: '平方根', syntax: 'SQRT(数值)', example: '=SQRT(col1:0)' },
       { name: 'POWER', description: '幂运算', syntax: 'POWER(底数, 指数)', example: '=POWER(col1:0, 2)' },
+      { name: 'MOD', description: '取模', syntax: 'MOD(被除数, 除数)', example: '=MOD(col1:0, 10)' },
+      { name: 'CEILING', description: '向上取整', syntax: 'CEILING(数值, [基数])', example: '=CEILING(col1:0, 10)' },
+      { name: 'FLOOR', description: '向下取整', syntax: 'FLOOR(数值, [基数])', example: '=FLOOR(col1:0, 10)' },
+
+      // 逻辑函数
+      { name: 'IF', description: '条件判断', syntax: 'IF(条件, 真值, 假值)', example: '=IF(col1:0>100, "是", "否")' },
+      { name: 'AND', description: '逻辑与', syntax: 'AND(条件1, 条件2, ...)', example: '=AND(col1:0>0, col2:0<100)' },
+      { name: 'OR', description: '逻辑或', syntax: 'OR(条件1, 条件2, ...)', example: '=OR(col1:0>100, col2:0<0)' },
+      { name: 'NOT', description: '逻辑非', syntax: 'NOT(条件)', example: '=NOT(col1:0>100)' },
+      { name: 'IFERROR', description: '错误处理', syntax: 'IFERROR(值, 错误时返回值)', example: '=IFERROR(col1:0/col2:0, 0)' },
+      { name: 'IFNA', description: '#N/A错误处理', syntax: 'IFNA(值, N/A时返回值)', example: '=IFNA(VLOOKUP(...), "未找到")' },
+
+      // 文本函数
+      { name: 'CONCAT', description: '文本连接', syntax: 'CONCAT(文本1, 文本2, ...)', example: '=CONCAT(col1:0, "-", col2:0)' },
       { name: 'UPPER', description: '转大写', syntax: 'UPPER(文本)', example: '=UPPER(col1:0)' },
       { name: 'LOWER', description: '转小写', syntax: 'LOWER(文本)', example: '=LOWER(col1:0)' },
       { name: 'TRIM', description: '去除空格', syntax: 'TRIM(文本)', example: '=TRIM(col1:0)' },
       { name: 'LEN', description: '文本长度', syntax: 'LEN(文本)', example: '=LEN(col1:0)' },
+      { name: 'LEFT', description: '左侧提取', syntax: 'LEFT(文本, 长度)', example: '=LEFT(col1:0, 3)' },
+      { name: 'RIGHT', description: '右侧提取', syntax: 'RIGHT(文本, 长度)', example: '=RIGHT(col1:0, 3)' },
+      { name: 'MID', description: '中间提取', syntax: 'MID(文本, 起始位置, 长度)', example: '=MID(col1:0, 2, 5)' },
+      { name: 'FIND', description: '查找位置', syntax: 'FIND(查找文本, 被查找文本, [起始位置])', example: '=FIND("@", col1:0)' },
+      { name: 'REPLACE', description: '替换字符', syntax: 'REPLACE(原文本, 起始位置, 字符数, 新文本)', example: '=REPLACE(col1:0, 1, 3, "新")' },
+      { name: 'SUBSTITUTE', description: '替换文本', syntax: 'SUBSTITUTE(文本, 旧文本, 新文本, [第n次])', example: '=SUBSTITUTE(col1:0, "旧", "新")' },
+      { name: 'TEXT', description: '格式化', syntax: 'TEXT(值, 格式)', example: '=TEXT(col1:0, "0.00%")' },
+      { name: 'VALUE', description: '文本转数字', syntax: 'VALUE(文本)', example: '=VALUE(col1:0)' },
+
+      // 日期时间函数
+      { name: 'NOW', description: '当前时间', syntax: 'NOW()', example: '=NOW()' },
+      { name: 'TODAY', description: '当前日期', syntax: 'TODAY()', example: '=TODAY()' },
+      { name: 'DATE', description: '构造日期', syntax: 'DATE(年, 月, 日)', example: '=DATE(2024, 12, 25)' },
+      { name: 'TIME', description: '构造时间', syntax: 'TIME(时, 分, 秒)', example: '=TIME(14, 30, 0)' },
+      { name: 'YEAR', description: '提取年份', syntax: 'YEAR(日期)', example: '=YEAR(col1:0)' },
+      { name: 'MONTH', description: '提取月份', syntax: 'MONTH(日期)', example: '=MONTH(col1:0)' },
+      { name: 'DAY', description: '提取日', syntax: 'DAY(日期)', example: '=DAY(col1:0)' },
+      { name: 'HOUR', description: '提取小时', syntax: 'HOUR(时间)', example: '=HOUR(col1:0)' },
+      { name: 'MINUTE', description: '提取分钟', syntax: 'MINUTE(时间)', example: '=MINUTE(col1:0)' },
+      { name: 'SECOND', description: '提取秒', syntax: 'SECOND(时间)', example: '=SECOND(col1:0)' },
+      { name: 'DATEDIF', description: '日期差', syntax: 'DATEDIF(起始日期, 结束日期, 单位)', example: '=DATEDIF(col1:0, col2:0, "D")' },
+      { name: 'DATEADD', description: '日期加减', syntax: 'DATEADD(日期, 数量, 单位)', example: '=DATEADD(col1:0, 7, "D")' },
+      { name: 'EDATE', description: '月份偏移', syntax: 'EDATE(日期, 月数)', example: '=EDATE(col1:0, 3)' },
+      { name: 'EOMONTH', description: '月末日期', syntax: 'EOMONTH(日期, 月数)', example: '=EOMONTH(col1:0, 0)' },
+      { name: 'WEEKDAY', description: '星期几', syntax: 'WEEKDAY(日期)', example: '=WEEKDAY(col1:0)' },
+
+      // 查找引用函数
+      { name: 'VLOOKUP', description: '垂直查找', syntax: 'VLOOKUP(查找值, 表格范围, 列索引, [精确匹配])', example: '=VLOOKUP("A001", col1:*;col2:*;col3:*, 2, FALSE)' },
+      { name: 'HLOOKUP', description: '横向查找', syntax: 'HLOOKUP(查找值, 表格范围, 行索引, [精确匹配])', example: '=HLOOKUP("Q1", col1:*;col2:*;col3:*, 2, FALSE)' },
+      { name: 'INDEX', description: '索引查找', syntax: 'INDEX(范围, 行号)', example: '=INDEX(col1:*, 5)' },
+      { name: 'MATCH', description: '匹配位置', syntax: 'MATCH(查找值, 查找范围, [匹配类型])', example: '=MATCH("A001", col1:*, 0)' },
+
+      // 信息函数
+      { name: 'ISBLANK', description: '是否为空', syntax: 'ISBLANK(值)', example: '=ISBLANK(col1:0)' },
+      { name: 'ISERROR', description: '是否有错误', syntax: 'ISERROR(值)', example: '=ISERROR(col1:0/col2:0)' },
+      { name: 'ISNUMBER', description: '是否为数字', syntax: 'ISNUMBER(值)', example: '=ISNUMBER(col1:0)' },
+      { name: 'ISTEXT', description: '是否为文本', syntax: 'ISTEXT(值)', example: '=ISTEXT(col1:0)' },
+      { name: 'ISLOGICAL', description: '是否为布尔值', syntax: 'ISLOGICAL(值)', example: '=ISLOGICAL(col1:0)' },
     ]
   }
 

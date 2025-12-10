@@ -429,7 +429,7 @@ export function ScenesView() {
       </div>
 
       {/* 右侧场景详情 */}
-      <div className="flex-1 bg-white flex flex-col">
+      <div className="flex-1 bg-white flex flex-col overflow-hidden">
         {selectedScene ? (
           <div className="flex-1 flex flex-col overflow-hidden">
             {/* 场景头部 - 固定 */}

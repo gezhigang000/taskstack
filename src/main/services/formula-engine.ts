@@ -21,6 +21,8 @@ export interface FormulaContext {
   getCrossTableCell?: (tableName: string, column: string, row: number) => CellValue
   // 跨表格引用：获取其他表格的列值（使用表格名称）
   getCrossTableColumnValues?: (tableName: string, column: string) => CellValue[]
+  // 循环引用检测：当前正在计算的单元格栈
+  evaluationStack?: Set<string>
 }
 
 export interface FormulaResult {
@@ -110,12 +112,24 @@ export class FormulaEngine {
         return this.funcCountIf(argsStr, context)
       case 'AVERAGEIF':
         return this.funcAverageIf(argsStr, context)
+      case 'SUMIFS':
+        return this.funcSumIfs(argsStr, context)
+      case 'COUNTIFS':
+        return this.funcCountIfs(argsStr, context)
+      case 'AVERAGEIFS':
+        return this.funcAverageIfs(argsStr, context)
       case 'VLOOKUP':
         return this.funcVlookup(argsStr, context)
+      case 'HLOOKUP':
+        return this.funcHlookup(argsStr, context)
       case 'INDEX':
         return this.funcIndex(argsStr, context)
       case 'MATCH':
         return this.funcMatch(argsStr, context)
+      case 'IFERROR':
+        return this.funcIferror(argsStr, context)
+      case 'IFNA':
+        return this.funcIfna(argsStr, context)
     }
 
     // 解析参数
@@ -135,6 +149,18 @@ export class FormulaEngine {
         return this.funcMax(args)
       case 'MIN':
         return this.funcMin(args)
+      case 'MEDIAN':
+        return this.funcMedian(args)
+      case 'STDEV':
+      case 'STDEV.S':
+        return this.funcStdev(args)
+      case 'VAR':
+      case 'VAR.S':
+        return this.funcVar(args)
+      case 'RANK':
+        return this.funcRank(argsStr, context)
+      case 'PERCENTILE':
+        return this.funcPercentile(args)
       case 'ROUND':
         return this.funcRound(args)
       case 'IF':
@@ -154,12 +180,22 @@ export class FormulaEngine {
         return new Date().toISOString()
       case 'TODAY':
         return new Date().toISOString().split('T')[0]
+      case 'DATE':
+        return this.funcDate(args)
+      case 'TIME':
+        return this.funcTime(args)
       case 'YEAR':
         return this.funcYear(args)
       case 'MONTH':
         return this.funcMonth(args)
       case 'DAY':
         return this.funcDay(args)
+      case 'HOUR':
+        return this.funcHour(args)
+      case 'MINUTE':
+        return this.funcMinute(args)
+      case 'SECOND':
+        return this.funcSecond(args)
       case 'ABS':
         return this.funcAbs(args)
       case 'SQRT':
@@ -209,6 +245,17 @@ export class FormulaEngine {
         return this.funcCeiling(args)
       case 'FLOOR':
         return this.funcFloor(args)
+      // 信息函数
+      case 'ISBLANK':
+        return this.funcIsBlank(args)
+      case 'ISERROR':
+        return this.funcIsError(argsStr, context)
+      case 'ISNUMBER':
+        return this.funcIsNumber(args)
+      case 'ISTEXT':
+        return this.funcIsText(args)
+      case 'ISLOGICAL':
+        return this.funcIsLogical(args)
       default:
         throw new Error(`未知函数: ${funcName}`)
     }
@@ -427,6 +474,94 @@ export class FormulaEngine {
     return Math.min(...nums)
   }
 
+  private static funcMedian(args: CellValue[]): number | null {
+    const nums = this.toNumbers(args).sort((a, b) => a - b)
+    if (nums.length === 0) return null
+
+    const mid = Math.floor(nums.length / 2)
+    if (nums.length % 2 === 0) {
+      // 偶数个元素，取中间两个的平均值
+      return (nums[mid - 1] + nums[mid]) / 2
+    } else {
+      // 奇数个元素，取中间值
+      return nums[mid]
+    }
+  }
+
+  private static funcStdev(args: CellValue[]): number | null {
+    const nums = this.toNumbers(args)
+    if (nums.length < 2) return null
+
+    const avg = nums.reduce((sum, n) => sum + n, 0) / nums.length
+    const variance = nums.reduce((sum, n) => sum + Math.pow(n - avg, 2), 0) / (nums.length - 1)
+    return Math.sqrt(variance)
+  }
+
+  private static funcVar(args: CellValue[]): number | null {
+    const nums = this.toNumbers(args)
+    if (nums.length < 2) return null
+
+    const avg = nums.reduce((sum, n) => sum + n, 0) / nums.length
+    return nums.reduce((sum, n) => sum + Math.pow(n - avg, 2), 0) / (nums.length - 1)
+  }
+
+  private static funcRank(argsStr: string, context: FormulaContext): number | null {
+    const parts = this.splitArguments(argsStr)
+    if (parts.length < 2) throw new Error('RANK 需要至少2个参数')
+
+    // 第一个参数是要排名的值
+    const valueArgs = this.parseArguments(parts[0], context)
+    const value = this.toNumbers([valueArgs[0]])[0]
+    if (value === undefined) return null
+
+    // 第二个参数是范围
+    const rangeValues = this.getColumnValuesFromArg(parts[1], context)
+    const nums = this.toNumbers(rangeValues)
+
+    // 第三个参数是排序方式（可选）：0或省略=降序，非0=升序
+    const order = parts.length >= 3
+      ? this.toNumbers(this.parseArguments(parts[2], context))[0] ?? 0
+      : 0
+
+    if (order === 0) {
+      // 降序排名（默认）：值越大排名越前
+      let rank = 1
+      for (const num of nums) {
+        if (num > value) rank++
+      }
+      return rank
+    } else {
+      // 升序排名：值越小排名越前
+      let rank = 1
+      for (const num of nums) {
+        if (num < value) rank++
+      }
+      return rank
+    }
+  }
+
+  private static funcPercentile(args: CellValue[]): number | null {
+    if (args.length < 2) throw new Error('PERCENTILE 需要2个参数')
+
+    const nums = this.toNumbers(args.slice(0, -1)).sort((a, b) => a - b)
+    const k = this.toNumbers([args[args.length - 1]])[0]
+
+    if (nums.length === 0) return null
+    if (k === undefined || k < 0 || k > 1) {
+      throw new Error('百分位数必须在 0 到 1 之间')
+    }
+
+    if (k === 0) return nums[0]
+    if (k === 1) return nums[nums.length - 1]
+
+    const index = k * (nums.length - 1)
+    const lower = Math.floor(index)
+    const upper = Math.ceil(index)
+    const weight = index - lower
+
+    return nums[lower] * (1 - weight) + nums[upper] * weight
+  }
+
   // ============ 数学函数 ============
 
   private static funcRound(args: CellValue[]): number | null {
@@ -519,6 +654,55 @@ export class FormulaEngine {
   private static funcDay(args: CellValue[]): number | null {
     const date = this.parseDate(args[0])
     return date ? date.getDate() : null
+  }
+
+  private static funcDate(args: CellValue[]): string {
+    if (args.length < 3) throw new Error('DATE 需要3个参数：年、月、日')
+
+    const year = this.toNumbers([args[0]])[0]
+    const month = this.toNumbers([args[1]])[0]
+    const day = this.toNumbers([args[2]])[0]
+
+    if (year === undefined || month === undefined || day === undefined) {
+      throw new Error('#VALUE! 日期参数必须是数字')
+    }
+
+    const date = new Date(year, month - 1, day) // 月份从0开始
+    if (isNaN(date.getTime())) {
+      throw new Error('#VALUE! 无效的日期')
+    }
+
+    return date.toISOString().split('T')[0]
+  }
+
+  private static funcTime(args: CellValue[]): string {
+    if (args.length < 3) throw new Error('TIME 需要3个参数：时、分、秒')
+
+    const hour = this.toNumbers([args[0]])[0] ?? 0
+    const minute = this.toNumbers([args[1]])[0] ?? 0
+    const second = this.toNumbers([args[2]])[0] ?? 0
+
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) {
+      throw new Error('#VALUE! 时间值超出范围')
+    }
+
+    const pad = (n: number) => n.toString().padStart(2, '0')
+    return `${pad(hour)}:${pad(minute)}:${pad(second)}`
+  }
+
+  private static funcHour(args: CellValue[]): number | null {
+    const date = this.parseDate(args[0])
+    return date ? date.getHours() : null
+  }
+
+  private static funcMinute(args: CellValue[]): number | null {
+    const date = this.parseDate(args[0])
+    return date ? date.getMinutes() : null
+  }
+
+  private static funcSecond(args: CellValue[]): number | null {
+    const date = this.parseDate(args[0])
+    return date ? date.getSeconds() : null
   }
 
   // ============ 条件聚合函数 ============
@@ -686,11 +870,171 @@ export class FormulaEngine {
     return count > 0 ? sum / count : null
   }
 
+  /**
+   * SUMIFS(sum_range, criteria_range1, criteria1, [criteria_range2, criteria2, ...])
+   * 多条件求和
+   */
+  private static funcSumIfs(argsStr: string, context: FormulaContext): number {
+    const parts = this.splitArguments(argsStr)
+    if (parts.length < 3) throw new Error('SUMIFS 需要至少3个参数')
+    if ((parts.length - 1) % 2 !== 0) throw new Error('SUMIFS 参数格式错误：criteria_range 和 criteria 必须成对出现')
+
+    // 第一个参数是求和范围
+    const sumValues = this.getColumnValuesFromArg(parts[0], context)
+    const rowCount = sumValues.length
+
+    // 解析所有条件
+    const conditions: Array<(value: CellValue) => boolean> = []
+    const criteriaRanges: CellValue[][] = []
+
+    for (let i = 1; i < parts.length; i += 2) {
+      const rangeValues = this.getColumnValuesFromArg(parts[i], context)
+      const criteria = parts[i + 1].trim().replace(/^["']|["']$/g, '')
+      criteriaRanges.push(rangeValues)
+      conditions.push(this.parseCondition(criteria))
+    }
+
+    // 计算满足所有条件的行的和
+    let sum = 0
+    for (let row = 0; row < rowCount; row++) {
+      let allConditionsMet = true
+
+      // 检查所有条件
+      for (let c = 0; c < conditions.length; c++) {
+        const rangeValue = criteriaRanges[c][row]
+        if (!conditions[c](rangeValue)) {
+          allConditionsMet = false
+          break
+        }
+      }
+
+      // 如果所有条件都满足，累加求和范围的值
+      if (allConditionsMet) {
+        const val = sumValues[row]
+        if (typeof val === 'number') {
+          sum += val
+        } else if (typeof val === 'string') {
+          const num = parseFloat(val)
+          if (!isNaN(num)) sum += num
+        }
+      }
+    }
+
+    return sum
+  }
+
+  /**
+   * COUNTIFS(criteria_range1, criteria1, [criteria_range2, criteria2, ...])
+   * 多条件计数
+   */
+  private static funcCountIfs(argsStr: string, context: FormulaContext): number {
+    const parts = this.splitArguments(argsStr)
+    if (parts.length < 2) throw new Error('COUNTIFS 需要至少2个参数')
+    if (parts.length % 2 !== 0) throw new Error('COUNTIFS 参数格式错误：criteria_range 和 criteria 必须成对出现')
+
+    // 解析所有条件
+    const conditions: Array<(value: CellValue) => boolean> = []
+    const criteriaRanges: CellValue[][] = []
+
+    for (let i = 0; i < parts.length; i += 2) {
+      const rangeValues = this.getColumnValuesFromArg(parts[i], context)
+      const criteria = parts[i + 1].trim().replace(/^["']|["']$/g, '')
+      criteriaRanges.push(rangeValues)
+      conditions.push(this.parseCondition(criteria))
+    }
+
+    // 确定行数（使用第一个范围的长度）
+    const rowCount = criteriaRanges[0]?.length || 0
+
+    // 计算满足所有条件的行数
+    let count = 0
+    for (let row = 0; row < rowCount; row++) {
+      let allConditionsMet = true
+
+      // 检查所有条件
+      for (let c = 0; c < conditions.length; c++) {
+        const rangeValue = criteriaRanges[c][row]
+        if (!conditions[c](rangeValue)) {
+          allConditionsMet = false
+          break
+        }
+      }
+
+      if (allConditionsMet) {
+        count++
+      }
+    }
+
+    return count
+  }
+
+  /**
+   * AVERAGEIFS(average_range, criteria_range1, criteria1, [criteria_range2, criteria2, ...])
+   * 多条件平均值
+   */
+  private static funcAverageIfs(argsStr: string, context: FormulaContext): number | null {
+    const parts = this.splitArguments(argsStr)
+    if (parts.length < 3) throw new Error('AVERAGEIFS 需要至少3个参数')
+    if ((parts.length - 1) % 2 !== 0) throw new Error('AVERAGEIFS 参数格式错误：criteria_range 和 criteria 必须成对出现')
+
+    // 第一个参数是求平均范围
+    const avgValues = this.getColumnValuesFromArg(parts[0], context)
+    const rowCount = avgValues.length
+
+    // 解析所有条件
+    const conditions: Array<(value: CellValue) => boolean> = []
+    const criteriaRanges: CellValue[][] = []
+
+    for (let i = 1; i < parts.length; i += 2) {
+      const rangeValues = this.getColumnValuesFromArg(parts[i], context)
+      const criteria = parts[i + 1].trim().replace(/^["']|["']$/g, '')
+      criteriaRanges.push(rangeValues)
+      conditions.push(this.parseCondition(criteria))
+    }
+
+    // 计算满足所有条件的行的平均值
+    let sum = 0
+    let count = 0
+    for (let row = 0; row < rowCount; row++) {
+      let allConditionsMet = true
+
+      // 检查所有条件
+      for (let c = 0; c < conditions.length; c++) {
+        const rangeValue = criteriaRanges[c][row]
+        if (!conditions[c](rangeValue)) {
+          allConditionsMet = false
+          break
+        }
+      }
+
+      // 如果所有条件都满足，累加求平均范围的值
+      if (allConditionsMet) {
+        const val = avgValues[row]
+        if (typeof val === 'number') {
+          sum += val
+          count++
+        } else if (typeof val === 'string') {
+          const num = parseFloat(val)
+          if (!isNaN(num)) {
+            sum += num
+            count++
+          }
+        }
+      }
+    }
+
+    return count > 0 ? sum / count : null
+  }
+
   // ============ 查找函数 ============
 
   /**
    * VLOOKUP(lookup_value, table_range, col_index, [range_lookup])
    * 垂直查找 - 在第一列查找值，返回同行指定列的值
+   *
+   * table_range 支持两种格式：
+   * 1. 单列: col1:* （仅用于 col_index=1）
+   * 2. 多列: col1:*;col2:*;col3:* （使用分号分隔多列）
    */
   private static funcVlookup(argsStr: string, context: FormulaContext): CellValue {
     const parts = this.splitArguments(argsStr)
@@ -700,13 +1044,34 @@ export class FormulaEngine {
     const lookupArgs = this.parseArguments(parts[0], context)
     const lookupValue = lookupArgs[0]
 
-    // 解析表格范围（第一列用于查找）
-    const searchCol = this.getColumnValuesFromArg(parts[1], context)
+    // 解析表格范围 - 支持多列（使用分号分隔）
+    const rangeStr = parts[1].trim()
+    const columnRanges = rangeStr.split(';').map(s => s.trim())
+
+    if (columnRanges.length === 0) {
+      throw new Error('无效的表格范围')
+    }
+
+    // 获取所有列的数据
+    const tableColumns: CellValue[][] = []
+    for (const colRange of columnRanges) {
+      const colValues = this.getColumnValuesFromArg(colRange, context)
+      tableColumns.push(colValues)
+    }
+
+    // 第一列用于查找
+    const searchCol = tableColumns[0]
+    if (!searchCol || searchCol.length === 0) {
+      throw new Error('查找列为空')
+    }
 
     // 解析返回列索引（1-based）
     const colIndexArgs = this.parseArguments(parts[2], context)
     const colIndex = this.toNumbers([colIndexArgs[0]])[0]
     if (!colIndex || colIndex < 1) throw new Error('列索引必须大于0')
+    if (colIndex > tableColumns.length) {
+      throw new Error(`列索引 ${colIndex} 超出范围（共 ${tableColumns.length} 列）`)
+    }
 
     // 精确匹配 or 近似匹配（默认精确）
     const exactMatch = parts.length >= 4
@@ -715,17 +1080,31 @@ export class FormulaEngine {
 
     // 查找匹配的行
     let foundIndex = -1
-    for (let i = 0; i < searchCol.length; i++) {
-      const cellVal = searchCol[i]
-      if (exactMatch) {
+    if (exactMatch) {
+      // 精确匹配
+      for (let i = 0; i < searchCol.length; i++) {
+        const cellVal = searchCol[i]
         if (cellVal === lookupValue || String(cellVal) === String(lookupValue)) {
           foundIndex = i
           break
         }
+      }
+    } else {
+      // 近似匹配：找到小于等于查找值的最大值（假设数据已排序）
+      if (typeof lookupValue === 'number') {
+        for (let i = 0; i < searchCol.length; i++) {
+          const cellVal = searchCol[i]
+          if (typeof cellVal === 'number' && cellVal <= lookupValue) {
+            foundIndex = i
+          } else if (typeof cellVal === 'number' && cellVal > lookupValue) {
+            break // 已排序，后面的都不满足
+          }
+        }
       } else {
-        // 近似匹配：找到小于等于查找值的最大值
-        if (typeof lookupValue === 'number' && typeof cellVal === 'number') {
-          if (cellVal <= lookupValue) {
+        // 非数字的近似匹配
+        for (let i = 0; i < searchCol.length; i++) {
+          const cellVal = String(searchCol[i])
+          if (cellVal <= String(lookupValue)) {
             foundIndex = i
           }
         }
@@ -734,23 +1113,98 @@ export class FormulaEngine {
 
     if (foundIndex === -1) throw new Error('#N/A')
 
-    // 获取返回列（从表格范围推断）
-    // 假设格式为 col1:*, col2:*, ...
-    const rangeMatch = parts[1].trim().match(/^([A-Za-z_]\w*)/)
-    if (!rangeMatch) throw new Error('无效的表格范围')
-
-    // 这里简化处理：假设列名是连续的，如 A, B, C...
-    // 实际使用时需要用户指定具体的列
-    // 或者使用多列范围语法
-
-    // 暂时返回查找列同行的值（col_index=1的情况）
-    if (colIndex === 1) {
-      return searchCol[foundIndex]
+    // 返回指定列的值（col_index 从 1 开始）
+    const targetCol = tableColumns[colIndex - 1]
+    if (foundIndex >= targetCol.length) {
+      throw new Error('#REF!')
     }
 
-    // 对于colIndex > 1，我们需要知道其他列名
-    // 这里返回一个提示
-    throw new Error('VLOOKUP 多列查找需要指定完整的列范围')
+    return targetCol[foundIndex]
+  }
+
+  /**
+   * HLOOKUP(lookup_value, table_range, row_index, [range_lookup])
+   * 横向查找 - 在第一行查找值，返回同列指定行的值
+   *
+   * table_range 格式：使用分号分隔多列，如 col1:*;col2:*;col3:*
+   * 第一行指每列的第一个值（row 0）
+   */
+  private static funcHlookup(argsStr: string, context: FormulaContext): CellValue {
+    const parts = this.splitArguments(argsStr)
+    if (parts.length < 3) throw new Error('HLOOKUP 需要至少3个参数')
+
+    // 解析查找值
+    const lookupArgs = this.parseArguments(parts[0], context)
+    const lookupValue = lookupArgs[0]
+
+    // 解析表格范围 - 支持多列（使用分号分隔）
+    const rangeStr = parts[1].trim()
+    const columnRanges = rangeStr.split(';').map(s => s.trim())
+
+    if (columnRanges.length === 0) {
+      throw new Error('无效的表格范围')
+    }
+
+    // 获取所有列的数据
+    const tableColumns: CellValue[][] = []
+    for (const colRange of columnRanges) {
+      const colValues = this.getColumnValuesFromArg(colRange, context)
+      tableColumns.push(colValues)
+    }
+
+    // 解析返回行索引（1-based）
+    const rowIndexArgs = this.parseArguments(parts[2], context)
+    const rowIndex = this.toNumbers([rowIndexArgs[0]])[0]
+    if (!rowIndex || rowIndex < 1) throw new Error('行索引必须大于0')
+
+    // 精确匹配 or 近似匹配（默认精确）
+    const exactMatch = parts.length >= 4
+      ? String(this.parseArguments(parts[3], context)[0]).toLowerCase() !== 'true'
+      : true
+
+    // 在第一行（每列的第一个值）中查找
+    let foundColIndex = -1
+    if (exactMatch) {
+      // 精确匹配
+      for (let col = 0; col < tableColumns.length; col++) {
+        const firstRowValue = tableColumns[col][0]
+        if (firstRowValue === lookupValue || String(firstRowValue) === String(lookupValue)) {
+          foundColIndex = col
+          break
+        }
+      }
+    } else {
+      // 近似匹配：找到小于等于查找值的最大值
+      if (typeof lookupValue === 'number') {
+        for (let col = 0; col < tableColumns.length; col++) {
+          const firstRowValue = tableColumns[col][0]
+          if (typeof firstRowValue === 'number' && firstRowValue <= lookupValue) {
+            foundColIndex = col
+          } else if (typeof firstRowValue === 'number' && firstRowValue > lookupValue) {
+            break
+          }
+        }
+      } else {
+        for (let col = 0; col < tableColumns.length; col++) {
+          const firstRowValue = String(tableColumns[col][0])
+          if (firstRowValue <= String(lookupValue)) {
+            foundColIndex = col
+          }
+        }
+      }
+    }
+
+    if (foundColIndex === -1) throw new Error('#N/A')
+
+    // 返回找到的列中指定行的值（rowIndex 从 1 开始）
+    const targetCol = tableColumns[foundColIndex]
+    const targetRowIndex = rowIndex - 1
+
+    if (targetRowIndex >= targetCol.length) {
+      throw new Error('#REF!')
+    }
+
+    return targetCol[targetRowIndex]
   }
 
   /**
@@ -819,6 +1273,52 @@ export class FormulaEngine {
     }
 
     throw new Error('#N/A')
+  }
+
+  // ============ 错误处理函数 ============
+
+  /**
+   * IFERROR(value, value_if_error)
+   * 如果公式求值出错，返回指定值；否则返回公式结果
+   */
+  private static funcIferror(argsStr: string, context: FormulaContext): CellValue {
+    const parts = this.splitArguments(argsStr)
+    if (parts.length < 2) throw new Error('IFERROR 需要2个参数')
+
+    try {
+      // 尝试计算第一个参数
+      const valueExpr = parts[0].trim()
+      const result = this.evaluateExpression(valueExpr, context)
+      // 如果成功，返回结果
+      return result
+    } catch (error) {
+      // 如果出错，返回第二个参数
+      const errorValueArgs = this.parseArguments(parts[1], context)
+      return errorValueArgs[0]
+    }
+  }
+
+  /**
+   * IFNA(value, value_if_na)
+   * 如果值为 #N/A 错误，返回指定值；否则返回原值
+   */
+  private static funcIfna(argsStr: string, context: FormulaContext): CellValue {
+    const parts = this.splitArguments(argsStr)
+    if (parts.length < 2) throw new Error('IFNA 需要2个参数')
+
+    try {
+      // 尝试计算第一个参数
+      const valueExpr = parts[0].trim()
+      const result = this.evaluateExpression(valueExpr, context)
+      return result
+    } catch (error: any) {
+      // 只有 #N/A 错误才返回备用值，其他错误继续抛出
+      if (error.message === '#N/A') {
+        const naValueArgs = this.parseArguments(parts[1], context)
+        return naValueArgs[0]
+      }
+      throw error
+    }
   }
 
   // ============ 逻辑函数 ============
@@ -1021,6 +1521,38 @@ export class FormulaEngine {
     const significance = this.toNumbers([args[1]])[0] ?? 1
     if (num === undefined) return 0
     return Math.floor(num / significance) * significance
+  }
+
+  // ============ 信息函数 ============
+
+  private static funcIsBlank(args: CellValue[]): boolean {
+    const value = args[0]
+    return value === null || value === undefined || value === ''
+  }
+
+  private static funcIsError(argsStr: string, context: FormulaContext): boolean {
+    const parts = this.splitArguments(argsStr)
+    if (parts.length < 1) return false
+
+    try {
+      const valueExpr = parts[0].trim()
+      this.evaluateExpression(valueExpr, context)
+      return false // 没有错误
+    } catch {
+      return true // 有错误
+    }
+  }
+
+  private static funcIsNumber(args: CellValue[]): boolean {
+    return typeof args[0] === 'number'
+  }
+
+  private static funcIsText(args: CellValue[]): boolean {
+    return typeof args[0] === 'string'
+  }
+
+  private static funcIsLogical(args: CellValue[]): boolean {
+    return typeof args[0] === 'boolean'
   }
 }
 
