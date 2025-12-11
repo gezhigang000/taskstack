@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { LogViewerModal } from './LogViewerModal'
 import { SyncSettings } from './SyncSettings'
 import { CustomAIConfigModal } from './CustomAIConfigModal'
+import { SecretInput } from './SecretInput'
 import { CustomAIConfig } from '@shared/types'
 
 interface SettingsModalProps {
@@ -401,16 +402,13 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   <h3 className="text-sm font-medium text-ink-700 mb-3">
                     🌐 OpenAI
                   </h3>
-                  <div>
-                    <label className="block text-xs text-ink-500 mb-1">API Key</label>
-                    <input
-                      type="password"
-                      value={settings.openaiKey}
-                      onChange={e => setSettings(s => ({ ...s, openaiKey: e.target.value }))}
-                      placeholder="sk-..."
-                      className="w-full bg-paper-100 border border-paper-500 rounded-lg px-3 py-2 text-sm text-ink-800 focus:outline-none focus:border-primary-500"
-                    />
-                  </div>
+                  <SecretInput
+                    label="API Key"
+                    value={settings.openaiKey}
+                    onChange={value => setSettings(s => ({ ...s, openaiKey: value }))}
+                    placeholder="sk-..."
+                    className="w-full bg-paper-100 border border-paper-500 rounded-lg px-3 py-2 text-sm text-ink-800 focus:outline-none focus:border-primary-500"
+                  />
                 </div>
 
                 {/* Claude 设置 */}
@@ -418,16 +416,13 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                   <h3 className="text-sm font-medium text-ink-700 mb-3">
                     🤖 Claude
                   </h3>
-                  <div>
-                    <label className="block text-xs text-ink-500 mb-1">API Key</label>
-                    <input
-                      type="password"
-                      value={settings.claudeKey}
-                      onChange={e => setSettings(s => ({ ...s, claudeKey: e.target.value }))}
-                      placeholder="sk-ant-..."
-                      className="w-full bg-paper-100 border border-paper-500 rounded-lg px-3 py-2 text-sm text-ink-800 focus:outline-none focus:border-primary-500"
-                    />
-                  </div>
+                  <SecretInput
+                    label="API Key"
+                    value={settings.claudeKey}
+                    onChange={value => setSettings(s => ({ ...s, claudeKey: value }))}
+                    placeholder="sk-ant-..."
+                    className="w-full bg-paper-100 border border-paper-500 rounded-lg px-3 py-2 text-sm text-ink-800 focus:outline-none focus:border-primary-500"
+                  />
                 </div>
 
                 {/* 通义千问设置 */}
@@ -436,11 +431,10 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                     🌟 通义千问
                   </h3>
                   <div>
-                    <label className="block text-xs text-ink-500 mb-1">API Key</label>
-                    <input
-                      type="password"
+                    <SecretInput
+                      label="API Key"
                       value={settings.qwenKey}
-                      onChange={e => setSettings(s => ({ ...s, qwenKey: e.target.value }))}
+                      onChange={value => setSettings(s => ({ ...s, qwenKey: value }))}
                       placeholder="sk-..."
                       className="w-full bg-paper-100 border border-paper-500 rounded-lg px-3 py-2 text-sm text-ink-800 focus:outline-none focus:border-primary-500"
                     />
@@ -456,11 +450,10 @@ export function SettingsModal({ onClose }: SettingsModalProps) {
                     🔮 DeepSeek
                   </h3>
                   <div>
-                    <label className="block text-xs text-ink-500 mb-1">API Key</label>
-                    <input
-                      type="password"
+                    <SecretInput
+                      label="API Key"
                       value={settings.deepseekKey}
-                      onChange={e => setSettings(s => ({ ...s, deepseekKey: e.target.value }))}
+                      onChange={value => setSettings(s => ({ ...s, deepseekKey: value }))}
                       placeholder="sk-..."
                       className="w-full bg-paper-100 border border-paper-500 rounded-lg px-3 py-2 text-sm text-ink-800 focus:outline-none focus:border-primary-500"
                     />
