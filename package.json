@@ -38,6 +38,7 @@
     "docx": "^9.5.1",
     "electron-store": "^8.1.0",
     "html-to-image": "^1.11.13",
+    "hyperformula": "^3.1.0",
     "imap-simple": "^5.1.0",
     "mammoth": "^1.11.0",
     "nodemailer": "^7.0.11",

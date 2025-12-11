@@ -94,6 +94,11 @@ const documentAPI = {
   move: (documentId: string, targetProjectId: string, targetCategoryId?: string) =>
     ipcRenderer.invoke('document:move', documentId, targetProjectId, targetCategoryId),
   delete: (id: string) => ipcRenderer.invoke('document:delete', id),
+  onRefresh: (callback: () => void) => {
+    const listener = () => callback()
+    ipcRenderer.on('documents:refresh', listener)
+    return () => ipcRenderer.removeListener('documents:refresh', listener)
+  },
 }
 
 // 文件 API

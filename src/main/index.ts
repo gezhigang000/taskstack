@@ -511,7 +511,12 @@ ipcMain.handle('file:upload', async (_event, filePath) => {
 
   await fs.copyFile(filePath, destPath)
 
-  return workspaceAgent.handleUpload(destPath, fileName)
+  const result = await workspaceAgent.handleUpload(destPath, fileName)
+
+  // 通知前端刷新文档列表
+  mainWindow?.webContents.send('documents:refresh')
+
+  return result
 })
 
 // 递归扫描目录，返回所有支持的文件

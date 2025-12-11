@@ -1,5 +1,5 @@
 import { AIService, Message } from './ai-service'
-import { ProjectService } from './project-service'
+import { ProjectService, Document } from './project-service'
 import { SpreadsheetService, Spreadsheet, SpreadsheetColumn, SpreadsheetRow, ColumnFormat, TableGetter } from './spreadsheet-service'
 import { DocumentParser, ParsedDocument } from './document-parser'
 import { PythonBridge, getPythonBridge } from './python-bridge'
@@ -174,6 +174,28 @@ export class WorkspaceAgent {
     // 安全地获取内容长度
     const contentLength = parsed.content?.length ?? 0
 
+    // 自动创建对应的文档
+    let autoCreateMessage = ''
+    if (this.context.currentProjectId) {
+      const ext = path.extname(originalName).toLowerCase()
+      const baseName = path.basename(originalName, ext)
+
+      try {
+        if (parsed.type === 'excel' && (ext === '.xlsx' || ext === '.xls')) {
+          // Excel文件 → 创建电子表格
+          await this.autoCreateSpreadsheetFromExcel(filePath, baseName, parsed)
+          autoCreateMessage = '\n✅ 已自动创建电子表格'
+        } else if (parsed.type === 'word' && (ext === '.docx' || ext === '.doc')) {
+          // Word文件 → 创建Markdown文档
+          await this.autoCreateDocumentFromWord(baseName, parsed)
+          autoCreateMessage = '\n✅ 已自动创建Markdown文档'
+        }
+      } catch (error: any) {
+        console.error('[WorkspaceAgent] 自动创建文档失败:', error)
+        autoCreateMessage = `\n⚠️ 自动创建文档失败: ${error.message}`
+      }
+    }
+
     return {
       id,
       type: parsed.type,
@@ -181,7 +203,7 @@ export class WorkspaceAgent {
         parsed.type === 'excel'
           ? `工作表: ${parsed.metadata?.sheetNames?.join(', ') || '未知'}`
           : `内容长度: ${contentLength} 字符`
-      }`,
+      }${autoCreateMessage}`,
     }
   }
 
@@ -264,13 +286,37 @@ export class WorkspaceAgent {
             try {
               const parsed = await this.documentParser.parse(expandedPath)
               const id = uuidv4()
+              const fileName = path.basename(expandedPath, ext)
+
               this.context.uploadedFiles.set(id, {
                 ...parsed,
                 fileName: path.basename(expandedPath),
               })
-              processResults.push(
-                `[系统] 已自动解析文件 ${path.basename(expandedPath)} (${parsed.type})`
-              )
+
+              // 自动创建对应的文档
+              if (this.context.currentProjectId) {
+                if (parsed.type === 'excel' && (ext === '.xlsx' || ext === '.xls')) {
+                  // Excel文件 → 创建电子表格
+                  await this.autoCreateSpreadsheetFromExcel(expandedPath, fileName, parsed)
+                  processResults.push(
+                    `[系统] 已自动解析Excel文件并创建电子表格: ${fileName}`
+                  )
+                } else if (parsed.type === 'word' && (ext === '.docx' || ext === '.doc')) {
+                  // Word文件 → 创建Markdown文档
+                  await this.autoCreateDocumentFromWord(fileName, parsed)
+                  processResults.push(
+                    `[系统] 已自动解析Word文件并创建文档: ${fileName}`
+                  )
+                } else {
+                  processResults.push(
+                    `[系统] 已自动解析文件 ${path.basename(expandedPath)} (${parsed.type})`
+                  )
+                }
+              } else {
+                processResults.push(
+                  `[系统] 已自动解析文件 ${path.basename(expandedPath)} (${parsed.type})，请先选择项目以创建文档`
+                )
+              }
             } catch (error: any) {
               processResults.push(
                 `[系统] 解析文件 ${pathStr} 失败: ${error.message}`
@@ -496,22 +542,53 @@ ${pythonEnabled ? '5. 使用 Python/pandas 进行高级数据分析\n6. 执行�
 }
 \`\`\`
 
+**关键规则（必须遵守）**：
+
+❌ **错误做法** - 只描述意图，不生成action：
+用户: "创建一个研发业绩表"
+AI: "我将为您创建研发业绩表。表格已创建完成！" （❌ 没有action代码块，表格不会真正创建）
+
+✅ **正确做法** - 每次都生成action代码块：
+用户: "创建一个研发业绩表"
+AI: "我将为您创建研发业绩表。
+\`\`\`action
+{
+  "type": "create_spreadsheet",
+  "params": {
+    "name": "研发业绩表",
+    "columns": [{"key": "col_0", "name": "员工"}]
+  }
+}
+\`\`\`"
+
 ## 可用操作类型
 
 **重要提示**：
-1. 你可以在一次回复中包含多个 action 代码块，它们会按顺序执行
-2. create_spreadsheet 只创建表格结构（列），必须用 add_rows 来添加实际数据
-3. 每个操作都需要单独的 \`\`\`action\`\`\` 代码块
-4. **项目要求**：创建文档、表格等操作需要在项目中进行。${!this.context.currentProjectId ? '当前未选择项目，如需创建文档/表格，请提示用户先在工作区选择或创建一个项目。' : ''}
-5. **关键判断**：当用户说 "Excel表"、"电子表格"、"计算表"、"工资表"、"数据表" 或需要"计算"、"公式"时，必须使用 create_spreadsheet，不要使用 create_document！
+1. **每次执行操作都必须生成 \`\`\`action\`\`\` 代码块！** 即使在同一对话中已经创建过其他表格，每次用户要求创建新表格时都要生成完整的action JSON，绝对不能只描述"表格已创建"
+2. 你可以在一次回复中包含多个 action 代码块，它们会按顺序执行
+3. create_spreadsheet 只创建表格结构（列），必须用 add_rows 来添加实际数据
+4. 每个操作都需要单独的 \`\`\`action\`\`\` 代码块
+5. **项目要求**：创建文档、表格等操作需要在项目中进行。${!this.context.currentProjectId ? '当前未选择项目，如需创建文档/表格，请提示用户先在工作区选择或创建一个项目。' : ''}
+6. **关键判断**：当用户说 "Excel表"、"电子表格"、"计算表"、"工资表"、"数据表" 或需要"计算"、"公式"时，必须使用 create_spreadsheet，不要使用 create_document！
 
 ### 表格操作
-- create_spreadsheet: 创建表格结构 { "name": "表名", "columns": [{"key": "col1", "name": "列名"}], "mergeFirstColumn": false }
+- create_spreadsheet: 创建表格结构 { "name": "表名", "columns": [{"key": "col1", "name": "列名"}], "mergeFirstColumn": false, "allowDuplicate": false }
+  参数说明：
+  1. name: 表格名称
+  2. columns: 列定义数组
+  3. mergeFirstColumn: 可选，当第一列是分类/大类字段时设为 true，会自动合并相同值的单元格（如评估表的评估维度）
+  4. **allowDuplicate: 可选，控制同名表格处理方式**
+     - 设为 true: 如果存在同名表格，自动生成新名称（如"销售表_1"、"销售表_2"）并创建新表格
+     - 设为 false 或不设置: 如果存在同名表格，会打开现有表格（不创建新的）
+
+  **使用场景**：
+  ✅ 用户明确要求"创建新表格"、"再创建一个表格"、"新建表格" → 设置 allowDuplicate: true
+  ✅ 用户说"创建XX表格"且未指明是否允许同名 → 不设置（默认打开现有同名表格）
+  ❌ 用户说"打开XX表格"、"查看XX表格" → 不使用 create_spreadsheet，应使用 get_spreadsheet_data
+
   注意：
   1. 这只创建列结构，不包含数据行！需要配合 add_rows 使用
-  2. 如果同名表格已存在，会自动打开现有表格（不会创建新的）
-  3. 每个项目下的表格名必须唯一
-  mergeFirstColumn: 可选，当第一列是分类/大类字段时设为 true，会自动合并相同值的单元格（如评估表的评估维度）
+  2. 每个项目下建议使用唯一的表格名，避免混淆
 - add_column: 添加单列 { "key": "列key", "name": "列名", "type": "text|number|date" }
 - add_columns: 批量添加多列 { "columns": [{"key": "col1", "name": "列名1"}, {"key": "col2", "name": "列名2"}] }
 - add_rows: 添加数据行（必须在创建表格后使用）{ "rows": [{"col1": "值1", "col2": "值2"}] }
@@ -1281,10 +1358,32 @@ ${pythonEnabled ? `
 
   // 操作实现
 
+  /**
+   * 生成唯一的表格名称（添加后缀）
+   */
+  private generateUniqueName(baseName: string, existingDocs: Document[]): string {
+    const existingNames = new Set(existingDocs.map(d => d.name))
+
+    if (!existingNames.has(baseName)) {
+      return baseName
+    }
+
+    let suffix = 1
+    let newName = `${baseName}_${suffix}`
+
+    while (existingNames.has(newName)) {
+      suffix++
+      newName = `${baseName}_${suffix}`
+    }
+
+    return newName
+  }
+
   private async actionCreateSpreadsheet(params: {
     name: string
     columns: SpreadsheetColumn[]
     mergeFirstColumn?: boolean
+    allowDuplicate?: boolean
   }) {
     if (!this.context.currentProjectId) {
       throw new Error('请先选择一个项目')
@@ -1294,6 +1393,7 @@ ${pythonEnabled ? `
       name: params.name,
       columns: params.columns?.length || 0,
       mergeFirstColumn: params.mergeFirstColumn,
+      allowDuplicate: params.allowDuplicate,
     })
 
     // 检查表格是否已存在
@@ -1302,29 +1402,42 @@ ${pythonEnabled ? `
       d => d.type === 'spreadsheet' && d.name === params.name
     )
 
+    let finalName = params.name
+
     if (existingSpreadsheet) {
-      logger.warn('Spreadsheet', '表格已存在，将打开现有表格', {
-        name: params.name,
-        documentId: existingSpreadsheet.id,
-      })
+      if (params.allowDuplicate) {
+        // 生成唯一名称
+        const spreadsheetDocs = existingDocs.filter(d => d.type === 'spreadsheet')
+        finalName = this.generateUniqueName(params.name, spreadsheetDocs)
 
-      // 加载现有表格
-      const spreadsheet = await this.spreadsheetService.loadSpreadsheet(existingSpreadsheet.filePath)
-      this.context.currentDocumentId = existingSpreadsheet.id
-      this.context.currentSpreadsheet = spreadsheet
+        logger.info('Spreadsheet', '表格名称已自动调整', {
+          originalName: params.name,
+          finalName,
+        })
+      } else {
+        // 打开现有表格
+        logger.warn('Spreadsheet', '表格已存在，将打开现有表格', {
+          name: params.name,
+          documentId: existingSpreadsheet.id,
+        })
 
-      return {
-        documentId: existingSpreadsheet.id,
-        columns: spreadsheet.columns.length,
-        existed: true,
-        message: `表格"${params.name}"已存在，已自动打开该表格`,
+        const spreadsheet = await this.spreadsheetService.loadSpreadsheet(existingSpreadsheet.filePath)
+        this.context.currentDocumentId = existingSpreadsheet.id
+        this.context.currentSpreadsheet = spreadsheet
+
+        return {
+          documentId: existingSpreadsheet.id,
+          columns: spreadsheet.columns.length,
+          existed: true,
+          message: `表格"${params.name}"已存在，已自动打开该表格`,
+        }
       }
     }
 
-    // 创建新文档记录
+    // 创建新文档记录（使用最终名称）
     const doc = await this.projectService.createDocument(
       this.context.currentProjectId,
-      params.name,
+      finalName,
       'spreadsheet'
     )
 
@@ -1333,7 +1446,7 @@ ${pythonEnabled ? `
     // 创建表格
     const spreadsheet = this.spreadsheetService.createSpreadsheet(
       params.columns || [],
-      params.name
+      finalName
     )
 
     // 设置合并第一列选项
@@ -4115,5 +4228,104 @@ ${sourceContents.map((c, i) => `--- 资料 ${i + 1} ---\n${c}`).join('\n\n')}
       return null
     }
     return this.actionGetSpreadsheetData({ documentId: this.context.currentDocumentId })
+  }
+
+  /**
+   * 从Excel文件自动创建电子表格
+   */
+  private async autoCreateSpreadsheetFromExcel(
+    filePath: string,
+    baseName: string,
+    _parsed: any
+  ): Promise<void> {
+    try {
+      console.log(`[WorkspaceAgent] 开始自动创建电子表格，文件: ${filePath}, 名称: ${baseName}`)
+
+      // 使用spreadsheet服务直接从Excel文件导入
+      const spreadsheet = await this.spreadsheetService.importFromExcel(filePath)
+      console.log(`[WorkspaceAgent] Excel导入完成，行数: ${spreadsheet.rows.length}`)
+
+      // 生成唯一名称（如果已存在同名表格）
+      const existingDocs = await this.projectService.listDocuments(this.context.currentProjectId!)
+      console.log(`[WorkspaceAgent] 现有文档数: ${existingDocs.length}`)
+
+      const finalName = this.generateUniqueName(baseName, existingDocs.filter(d => d.type === 'spreadsheet'))
+      console.log(`[WorkspaceAgent] 最终名称: ${finalName}`)
+
+      // 创建文档记录
+      console.log(`[WorkspaceAgent] 准备创建文档记录...`)
+      const doc = await this.projectService.createDocument(
+        this.context.currentProjectId!,
+        finalName,
+        'spreadsheet'
+      )
+      console.log(`[WorkspaceAgent] 文档记录已创建，ID: ${doc.id}`)
+
+      // 保存表格数据
+      spreadsheet.metadata = {
+        ...spreadsheet.metadata,
+        name: finalName,
+      }
+      await this.spreadsheetService.saveSpreadsheet(spreadsheet, doc.filePath)
+      console.log(`[WorkspaceAgent] 表格数据已保存到: ${doc.filePath}`)
+
+      // 设置为当前表格
+      this.context.currentDocumentId = doc.id
+      this.context.currentSpreadsheet = spreadsheet
+
+      console.log(`[WorkspaceAgent] 自动创建电子表格完成: ${finalName}`)
+    } catch (error: any) {
+      console.error('[WorkspaceAgent] 自动创建电子表格失败:', error)
+      throw error
+    }
+  }
+
+  /**
+   * 从Word文件自动创建Markdown文档
+   */
+  private async autoCreateDocumentFromWord(
+    baseName: string,
+    parsed: any
+  ): Promise<void> {
+    try {
+      // 生成唯一名称（如果已存在同名文档）
+      const existingDocs = await this.projectService.listDocuments(this.context.currentProjectId!)
+      const finalName = this.generateUniqueName(baseName, existingDocs.filter(d => d.type === 'document'))
+
+      // 创建文档记录
+      const doc = await this.projectService.createDocument(
+        this.context.currentProjectId!,
+        finalName,
+        'document'
+      )
+
+      // 将Word内容转换为Markdown并保存
+      let markdownContent = `# ${finalName}\n\n`
+
+      if (parsed.content) {
+        // 简单处理：直接使用解析的文本内容
+        markdownContent += parsed.content
+      }
+
+      // 如果有元数据，添加到文档前面
+      if (parsed.metadata) {
+        const metadataLines: string[] = []
+        if (parsed.metadata.title) metadataLines.push(`**标题**: ${parsed.metadata.title}`)
+        if (parsed.metadata.author) metadataLines.push(`**作者**: ${parsed.metadata.author}`)
+        if (parsed.metadata.createdAt) metadataLines.push(`**创建时间**: ${parsed.metadata.createdAt}`)
+
+        if (metadataLines.length > 0) {
+          markdownContent = `# ${finalName}\n\n${metadataLines.join('  \n')}\n\n---\n\n${parsed.content || ''}`
+        }
+      }
+
+      // 保存为Markdown文件
+      await fs.writeFile(doc.filePath, markdownContent, 'utf-8')
+
+      console.log(`[WorkspaceAgent] 自动创建Markdown文档: ${finalName}`)
+    } catch (error: any) {
+      console.error('[WorkspaceAgent] 自动创建Markdown文档失败:', error)
+      throw error
+    }
   }
 }

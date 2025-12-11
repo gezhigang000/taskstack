@@ -227,6 +227,20 @@ export function WorkspaceView() {
     }
   }, [currentProject])
 
+  // 监听文档刷新事件
+  useEffect(() => {
+    const unsubscribe = window.taskstack.document.onRefresh(() => {
+      // 当收到刷新事件时，重新加载文档列表
+      if (currentProject) {
+        loadDocuments(currentProject.id)
+      }
+    })
+
+    return () => {
+      unsubscribe()
+    }
+  }, [currentProject])
+
   // 文档变化时加载内容
   useEffect(() => {
     if (currentDoc) {

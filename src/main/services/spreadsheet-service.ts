@@ -8,6 +8,12 @@ import {
   DataFormat,
   CellValue,
 } from './formula-engine'
+import { HyperFormulaManager } from './hyperformula-manager'
+import crypto from 'crypto'
+
+function uuidv4(): string {
+  return crypto.randomUUID()
+}
 
 export interface ColumnFormat {
   type: DataFormat
@@ -59,8 +65,47 @@ export type TableGetter = (tableName: string) => Spreadsheet | null
 /**
  * 电子表格服务
  * 支持创建、编辑、导入导出电子表格
+ * 集成 HyperFormula 提供强大的公式计算能力
  */
 export class SpreadsheetService {
+  // HyperFormula 管理器缓存
+  private formulaManagers: Map<string, HyperFormulaManager> = new Map()
+
+  /**
+   * 获取或创建公式管理器
+   */
+  private getFormulaManager(spreadsheet: Spreadsheet): HyperFormulaManager {
+    // 确保表格有 ID
+    if (!spreadsheet.id) {
+      spreadsheet.id = uuidv4()
+    }
+
+    // 从缓存获取
+    let manager = this.formulaManagers.get(spreadsheet.id)
+
+    if (!manager) {
+      // 创建新管理器
+      manager = new HyperFormulaManager(spreadsheet.metadata?.name || 'Sheet1')
+      manager.loadFromSpreadsheet(spreadsheet)
+      this.formulaManagers.set(spreadsheet.id, manager)
+    }
+
+    return manager
+  }
+
+  /**
+   * 清除公式管理器缓存
+   */
+  clearFormulaManager(spreadsheet: Spreadsheet) {
+    if (spreadsheet.id) {
+      const manager = this.formulaManagers.get(spreadsheet.id)
+      if (manager) {
+        manager.destroy()
+        this.formulaManagers.delete(spreadsheet.id)
+      }
+    }
+  }
+
   /**
    * 创建新的电子表格
    */
@@ -68,7 +113,8 @@ export class SpreadsheetService {
     columns: SpreadsheetColumn[],
     name?: string
   ): Spreadsheet {
-    return {
+    const spreadsheet: Spreadsheet = {
+      id: uuidv4(),
       columns,
       rows: [],
       metadata: {
@@ -77,6 +123,11 @@ export class SpreadsheetService {
         updatedAt: new Date(),
       },
     }
+
+    // 初始化 HyperFormula 管理器
+    this.getFormulaManager(spreadsheet)
+
+    return spreadsheet
   }
 
   /**
@@ -167,6 +218,13 @@ export class SpreadsheetService {
    * 批量添加行
    */
   addRows(spreadsheet: Spreadsheet, rows: SpreadsheetRow[]): Spreadsheet {
+    // 获取公式管理器
+    const manager = this.getFormulaManager(spreadsheet)
+
+    // 添加到 HyperFormula
+    manager.addRows(rows, spreadsheet.columns)
+
+    // 更新本地数据
     return {
       ...spreadsheet,
       rows: [...spreadsheet.rows, ...rows],
@@ -330,9 +388,25 @@ export class SpreadsheetService {
             formulaCount++
             console.log(`[Spreadsheet] ✅ 读取公式: ${cellAddress} = ${cell.f} -> ${internalFormula}`)
           } else {
-            // 否则使用值
-            rowData[col.key] = cell.v !== undefined ? cell.v : ''
-            console.log(`[Spreadsheet] ❌ 无公式: ${cellAddress}, value =`, cell.v)
+            // 否则使用值，并智能转换类型
+            let value = cell.v !== undefined ? cell.v : ''
+
+            // 类型转换：保留数字类型
+            if (cell.t === 'n') {
+              // Excel数字类型，保持为number
+              value = typeof cell.v === 'number' ? cell.v : parseFloat(String(cell.v))
+            } else if (cell.t === 's' && typeof cell.v === 'string') {
+              // Excel字符串类型，检查是否为数字字符串
+              const trimmed = cell.v.trim()
+              if (trimmed !== '' && !isNaN(Number(trimmed))) {
+                // 是有效数字，转换为number
+                value = parseFloat(trimmed)
+                console.log(`[Spreadsheet] 🔄 转换数字字符串 "${cell.v}" -> ${value}`)
+              }
+            }
+
+            rowData[col.key] = value
+            console.log(`[Spreadsheet] ❌ 无公式: ${cellAddress}, type=${cell.t}, value =`, value)
           }
         } else {
           rowData[col.key] = ''
@@ -343,8 +417,8 @@ export class SpreadsheetService {
 
     console.log(`[Spreadsheet] 从Excel导入完成: ${targetSheet}, 共 ${rows.length} 行, ${formulaCount} 个公式`)
 
-
-    return {
+    const spreadsheet: Spreadsheet = {
+      id: uuidv4(),
       columns,
       rows,
       metadata: {
@@ -353,6 +427,11 @@ export class SpreadsheetService {
         updatedAt: new Date(),
       },
     }
+
+    // 初始化 HyperFormula 管理器
+    this.getFormulaManager(spreadsheet)
+
+    return spreadsheet
   }
 
   /**
@@ -415,6 +494,13 @@ export class SpreadsheetService {
         // 对于公式，在数据数组中先放空字符串，稍后通过 cell.f 设置
         if (typeof value === 'string' && value.startsWith('=')) {
           return ''
+        }
+        // 保留数字类型，不要转换为字符串
+        if (typeof value === 'number') {
+          return value
+        }
+        if (typeof value === 'boolean') {
+          return value
         }
         return value ?? ''
       })
@@ -811,7 +897,7 @@ export class SpreadsheetService {
    */
   getComputedSpreadsheet(
     spreadsheet: Spreadsheet,
-    tableGetter?: TableGetter
+    _tableGetter?: TableGetter
   ): {
     columns: SpreadsheetColumn[]
     rows: SpreadsheetRow[]
@@ -821,6 +907,9 @@ export class SpreadsheetService {
     const formulas: Record<string, Record<string, string>> = {}
     const errors: Record<string, Record<string, string>> = {}
     const computedRows: SpreadsheetRow[] = []
+
+    // 获取公式管理器
+    const manager = this.getFormulaManager(spreadsheet)
 
     spreadsheet.rows.forEach((row, rowIndex) => {
       const rowKey = String(rowIndex)
@@ -833,10 +922,19 @@ export class SpreadsheetService {
 
         if (FormulaEngine.isFormula(rawValue)) {
           formulas[rowKey][col.key] = rawValue
-          const result = this.evaluateCell(spreadsheet, rowIndex, col.key, tableGetter)
-          computedRow[col.key] = result.value
-          if (result.error) {
-            errors[rowKey][col.key] = result.error
+
+          // 使用 HyperFormula 获取计算结果
+          try {
+            const computedValue = manager.getCellValue(rowIndex, col.key)
+            computedRow[col.key] = computedValue
+
+            // 检查是否有错误（HyperFormula 返回错误字符串如 "#DIV/0!"）
+            if (typeof computedValue === 'string' && computedValue.startsWith('#')) {
+              errors[rowKey][col.key] = computedValue
+            }
+          } catch (error: any) {
+            errors[rowKey][col.key] = error.message || '计算错误'
+            computedRow[col.key] = null
           }
         } else {
           computedRow[col.key] = rawValue
