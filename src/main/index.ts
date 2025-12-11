@@ -631,7 +631,12 @@ ipcMain.handle('workspace:setDocument', async (_event, documentId) => {
 
 ipcMain.handle('workspace:process', async (_event, message) => {
   if (!workspaceAgent) throw new Error('Workspace agent not initialized')
-  return workspaceAgent.processMessage(message)
+  const result = await workspaceAgent.processMessage(message)
+
+  // 处理完成后刷新文档列表(可能创建了新文档/表格)
+  mainWindow?.webContents.send('documents:refresh')
+
+  return result
 })
 
 ipcMain.handle('workspace:getSpreadsheet', async () => {

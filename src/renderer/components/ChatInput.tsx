@@ -125,8 +125,8 @@ export function ChatInput({ onSend, disabled }: ChatInputProps) {
         // 获取文件名
         const fileName = filePath.split('/').pop() || filePath.split('\\').pop() || '文件'
 
-        // 只在输入框显示文件名和大小,用户可以继续添加问题
-        const fileInfo = `📎 已上传文件: ${fileName} (${fileSizeKB} KB)\n\n`
+        // 将文件内容添加到输入框,包含文件名、大小和完整内容
+        const fileInfo = `📎 已上传文件: ${fileName} (${fileSizeKB} KB)\n\n文件内容:\n${fileContent}\n\n请问关于这个文件你想了解什么？\n`
         setContent(prev => prev ? prev + fileInfo : fileInfo)
       }
     } catch (error) {

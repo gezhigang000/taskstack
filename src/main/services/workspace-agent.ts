@@ -1405,33 +1405,14 @@ ${pythonEnabled ? `
     let finalName = params.name
 
     if (existingSpreadsheet) {
-      if (params.allowDuplicate) {
-        // 生成唯一名称
-        const spreadsheetDocs = existingDocs.filter(d => d.type === 'spreadsheet')
-        finalName = this.generateUniqueName(params.name, spreadsheetDocs)
+      // 检测到同名表格,自动生成唯一名称
+      const spreadsheetDocs = existingDocs.filter(d => d.type === 'spreadsheet')
+      finalName = this.generateUniqueName(params.name, spreadsheetDocs)
 
-        logger.info('Spreadsheet', '表格名称已自动调整', {
-          originalName: params.name,
-          finalName,
-        })
-      } else {
-        // 打开现有表格
-        logger.warn('Spreadsheet', '表格已存在，将打开现有表格', {
-          name: params.name,
-          documentId: existingSpreadsheet.id,
-        })
-
-        const spreadsheet = await this.spreadsheetService.loadSpreadsheet(existingSpreadsheet.filePath)
-        this.context.currentDocumentId = existingSpreadsheet.id
-        this.context.currentSpreadsheet = spreadsheet
-
-        return {
-          documentId: existingSpreadsheet.id,
-          columns: spreadsheet.columns.length,
-          existed: true,
-          message: `表格"${params.name}"已存在，已自动打开该表格`,
-        }
-      }
+      logger.info('Spreadsheet', '检测到同名表格,自动创建新表格', {
+        originalName: params.name,
+        finalName,
+      })
     }
 
     // 创建新文档记录（使用最终名称）
