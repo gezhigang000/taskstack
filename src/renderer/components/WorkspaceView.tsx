@@ -653,14 +653,16 @@ export function WorkspaceView() {
       if (targetRow >= newRows.length) {
         // 如果超出行数，添加新行
         const newRow: Record<string, any> = {}
-        spreadsheet.columns.forEach(col => (newRow[col.key] = ''))
+        spreadsheet.columns.filter(col => col != null).forEach(col => (newRow[col.key] = ''))
         newRows.push(newRow)
       }
       for (let c = 0; c < pasteData[r].length; c++) {
         const targetCol = startCol + c
         if (targetCol < spreadsheet.columns.length) {
-          const colKey = spreadsheet.columns[targetCol].key
-          newRows[targetRow][colKey] = pasteData[r][c]
+          const colKey = spreadsheet.columns[targetCol]?.key
+          if (colKey) {
+            newRows[targetRow][colKey] = pasteData[r][c]
+          }
         }
       }
     }
@@ -1419,7 +1421,7 @@ export function WorkspaceView() {
 
     // 计算该列的最大内容宽度
     let maxWidth = 100 // 最小宽度
-    const column = spreadsheet.columns.find(col => col.key === columnKey)
+    const column = spreadsheet.columns.filter(col => col != null).find(col => col.key === columnKey)
     if (!column) return
 
     // 测量表头宽度
@@ -2167,7 +2169,7 @@ export function WorkspaceView() {
                   <div className="flex-shrink-0 w-10 px-2 py-2 font-medium text-ink-500 text-center border-r border-paper-500 sticky left-0 z-30 bg-paper-400">
                     #
                   </div>
-                  {spreadsheet.columns.map((col, colIndex) => {
+                  {spreadsheet.columns.filter(col => col != null).map((col, colIndex) => {
                     const formatType = col.format?.type || 'general'
                     const formatIcon = formatType === 'number' ? '#' :
                                        formatType === 'currency' ? '$' :
@@ -2184,7 +2186,10 @@ export function WorkspaceView() {
                     let leftOffset = 40 // 行号列宽度
                     if (isFrozen) {
                       for (let i = 0; i < colIndex; i++) {
-                        leftOffset += columnWidths[spreadsheet.columns[i].key] || 128
+                        const colKey = spreadsheet.columns[i]?.key
+                        if (colKey) {
+                          leftOffset += columnWidths[colKey] || 128
+                        }
                       }
                     }
 
@@ -2253,7 +2258,7 @@ export function WorkspaceView() {
                       // 计算每列的起始位置（用于合并单元格的定位）
                       const colPositions: number[] = []
                       let pos = 40 // 行号列宽度
-                      spreadsheet.columns.forEach(col => {
+                      spreadsheet.columns.filter(col => col != null).forEach(col => {
                         colPositions.push(pos)
                         pos += columnWidths[col.key] || 128
                       })
@@ -2295,7 +2300,7 @@ export function WorkspaceView() {
                                 </div>
 
                                 {/* 数据单元格 */}
-                                {spreadsheet.columns.map((col, colIndex) => {
+                                {spreadsheet.columns.filter(col => col != null).map((col, colIndex) => {
                                   const formattedCell = getFormattedCellValue(rowIndex, col.key)
                                   const rawValue = getRawCellValue(rowIndex, col.key)
                                   const displayValue = getCellDisplayValue(rowIndex, col.key)
@@ -2308,7 +2313,10 @@ export function WorkspaceView() {
                                   let leftOffset = 40 // 行号列宽度
                                   if (isFrozenCol) {
                                     for (let i = 0; i < colIndex; i++) {
-                                      leftOffset += columnWidths[spreadsheet.columns[i].key] || 128
+                                      const colKey = spreadsheet.columns[i]?.key
+                                      if (colKey) {
+                                        leftOffset += columnWidths[colKey] || 128
+                                      }
                                     }
                                   }
 
@@ -2415,6 +2423,7 @@ export function WorkspaceView() {
                           {spreadsheet.mergedCells?.map((merged, mergeIndex) => {
                             const mergedWidth = spreadsheet.columns
                               .slice(merged.startCol, merged.endCol + 1)
+                              .filter(c => c != null)
                               .reduce((sum, c) => sum + (columnWidths[c.key] || 128), 0)
                             const mergedHeight = (merged.endRow - merged.startRow + 1) * rowHeight
                             const left = colPositions[merged.startCol]
@@ -2422,6 +2431,7 @@ export function WorkspaceView() {
 
                             // 获取主单元格的值
                             const masterCol = spreadsheet.columns[merged.startCol]
+                            if (!masterCol) return null
                             const formattedCell = getFormattedCellValue(merged.startRow, masterCol.key)
                             const rawValue = getRawCellValue(merged.startRow, masterCol.key)
                             const displayValue = getCellDisplayValue(merged.startRow, masterCol.key)
