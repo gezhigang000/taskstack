@@ -1,198 +1,214 @@
 # TaskStack
 
-**AI-Native Desktop Application** - 构建在大模型之上的智能桌面应用
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Electron](https://img.shields.io/badge/Electron-28-47848F.svg)](https://www.electronjs.org/)
+[![React](https://img.shields.io/badge/React-18-61DAFB.svg)](https://reactjs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6.svg)](https://www.typescriptlang.org/)
 
-TaskStack 是一款基于 Electron + React + TypeScript 开发的桌面应用，专注于使用 AI 来管理项目、文档和电子表格。
+[中文文档](README_CN.md)
 
-## 功能特性
+**TaskStack** is an AI-Native Desktop Application built on top of Large Language Models. It's a desktop application developed with Electron + React + TypeScript, focused on using AI to manage projects, documents, and spreadsheets.
 
-### 核心功能
-- **项目管理**: 创建和管理多个项目，每个项目可包含多个分类和文档
-- **AI 驱动的表格处理**: 通过自然语言指令创建、编辑和分析电子表格
-  - 🆕 **HyperFormula 引擎**: 支持 450+ Excel 函数，包括 SUM、AVERAGE、IF、VLOOKUP 等
-  - 🆕 **公式计算**: 自动计算单元格公式，支持跨单元格引用和依赖更新
-  - 🆕 **智能类型转换**: Excel 导入时自动识别数值类型，确保公式正确计算
-- **文档解析**: 支持上传和解析 PDF、Word (docx/doc)、Excel (xlsx/xls) 文件
-  - 🆕 **自动创建文档**: 上传 Excel 自动创建电子表格，上传 Word 自动创建 Markdown 文档
-  - 🆕 **智能去重**: 同名文档自动添加后缀（如 "表格(2)"），避免覆盖
-- **跨项目数据访问**: AI 可以访问和分析不同项目中的文档和表格数据
-- **对话历史**: 保存和加载 AI 对话历史
-- 🆕 **UI 自动刷新**: 文档操作后自动更新界面，无需手动刷新
+## Features
 
-### AI 提供商支持
-- **Ollama** (本地模型): llama3.2, qwen2.5, deepseek-coder 等
-- **OpenAI**: GPT-4o, GPT-4, GPT-3.5-turbo
-- **Anthropic Claude**: claude-sonnet-4, Claude 3 系列
-- **通义千问**: qwen-plus, qwen-turbo, qwen-max
-- **DeepSeek**: deepseek-chat, deepseek-coder
+### Core Features
 
-### Python 引擎 (可选)
-启用 Python 引擎后，AI 可以执行高级数据分析，包括：
-- 数据统计分析
-- 数据可视化图表
-- 机器学习模型
-- 自定义数据处理脚本
+- **Project Management** - Create and manage multiple projects, each containing multiple categories and documents
+- **AI-Driven Spreadsheet Processing** - Create, edit, and analyze spreadsheets through natural language instructions
+  - **HyperFormula Engine** - Supports 450+ Excel functions including SUM, AVERAGE, IF, VLOOKUP, etc.
+  - **Formula Calculation** - Automatic cell formula calculation with cross-cell references and dependency updates
+  - **Smart Type Conversion** - Automatic numeric type recognition during Excel import for correct formula calculation
+- **Document Parsing** - Upload and parse PDF, Word (docx/doc), Excel (xlsx/xls) files
+  - **Auto Document Creation** - Uploading Excel auto-creates spreadsheets, uploading Word auto-creates Markdown documents
+  - **Smart Deduplication** - Automatically adds suffix to duplicate names (e.g., "Table(2)") to avoid overwriting
+- **Cross-Project Data Access** - AI can access and analyze documents and spreadsheet data from different projects
+- **Conversation History** - Save and load AI conversation history
+- **Auto UI Refresh** - Interface automatically updates after document operations
 
-## 技术栈
+### AI Provider Support
 
-| 类别 | 技术 |
-|------|------|
-| 框架 | Electron 28 |
-| 前端 | React 18 + TypeScript 5 |
-| 样式 | Tailwind CSS 3 |
-| 构建 | Vite 5 |
+| Provider | Models |
+|----------|--------|
+| **Ollama** (Local) | llama3.2, qwen2.5, deepseek-coder, etc. |
+| **OpenAI** | GPT-4o, GPT-4, GPT-3.5-turbo |
+| **Anthropic Claude** | claude-sonnet-4, Claude 3 series |
+| **Qwen** | qwen-plus, qwen-turbo, qwen-max |
+| **DeepSeek** | deepseek-chat, deepseek-coder |
+
+### Python Engine (Optional)
+
+With Python engine enabled, AI can perform advanced data analysis:
+- Statistical data analysis
+- Data visualization charts
+- Machine learning models
+- Custom data processing scripts
+
+---
+
+## Tech Stack
+
+| Category | Technology |
+|----------|------------|
+| Framework | Electron 28 |
+| Frontend | React 18 + TypeScript 5 |
+| Styling | Tailwind CSS 3 |
+| Build | Vite 5 |
 | AI SDK | OpenAI SDK, Anthropic SDK, Ollama SDK |
-| 文档处理 | pdf-parse, mammoth, xlsx |
-| 🆕 公式引擎 | HyperFormula (450+ Excel 函数) |
+| Document Processing | pdf-parse, mammoth, xlsx |
+| Formula Engine | HyperFormula (450+ Excel functions) |
 
-## 项目结构
+---
+
+## Project Structure
 
 ```
 taskstack/
 ├── src/
-│   ├── main/                    # Electron 主进程
-│   │   ├── index.ts             # 主进程入口，IPC 处理器
-│   │   ├── preload.ts           # 预加载脚本，暴露 API 给渲染进程
+│   ├── main/                    # Electron main process
+│   │   ├── index.ts             # Main process entry, IPC handlers
+│   │   ├── preload.ts           # Preload script, exposes API to renderer
 │   │   └── services/
-│   │       ├── ai-service.ts    # AI 服务，多模型支持
-│   │       ├── config-store.ts  # 配置存储
-│   │       ├── document-parser.ts   # 文档解析器
-│   │       ├── project-service.ts   # 项目管理服务
-│   │       ├── python-bridge.ts     # Python 引擎桥接
-│   │       ├── spreadsheet-service.ts # 电子表格服务
-│   │       └── workspace-agent.ts   # 工作空间 AI 代理
+│   │       ├── ai-service.ts    # AI service, multi-model support
+│   │       ├── config-store.ts  # Configuration storage
+│   │       ├── document-parser.ts   # Document parser
+│   │       ├── project-service.ts   # Project management service
+│   │       ├── python-bridge.ts     # Python engine bridge
+│   │       ├── spreadsheet-service.ts # Spreadsheet service
+│   │       └── workspace-agent.ts   # Workspace AI agent
 │   │
-│   ├── renderer/                # 渲染进程 (React)
-│   │   ├── App.tsx              # 应用主组件
-│   │   ├── main.tsx             # 渲染进程入口
+│   ├── renderer/                # Renderer process (React)
+│   │   ├── App.tsx              # Main application component
+│   │   ├── main.tsx             # Renderer process entry
 │   │   └── components/
-│   │       ├── ChatView.tsx     # 聊天视图
-│   │       ├── ChatInput.tsx    # 聊天输入
-│   │       ├── ChatMessage.tsx  # 消息组件
-│   │       ├── SettingsModal.tsx # 设置弹窗
-│   │       ├── Sidebar.tsx      # 侧边栏
-│   │       ├── TitleBar.tsx     # 标题栏
-│   │       └── WorkspaceView.tsx # 工作空间视图
+│   │       ├── ChatView.tsx     # Chat view
+│   │       ├── ChatInput.tsx    # Chat input
+│   │       ├── ChatMessage.tsx  # Message component
+│   │       ├── SettingsModal.tsx # Settings modal
+│   │       ├── Sidebar.tsx      # Sidebar
+│   │       ├── TitleBar.tsx     # Title bar
+│   │       └── WorkspaceView.tsx # Workspace view
 │   │
-│   └── shared/                  # 共享类型定义
+│   └── shared/                  # Shared type definitions
 │       └── types.ts
 │
-├── dist/                        # 编译输出
-├── release/                     # 打包输出
-├── package.json
-├── tsconfig.json
-├── tsconfig.main.json
-├── tailwind.config.js
-└── vite.config.ts
+├── python/                      # Python engine
+├── docs/                        # Documentation
+├── build/                       # Build resources
+└── release/                     # Package output
 ```
 
-## 开发
+---
 
-### 环境要求
-- Node.js >= 18 (推荐 v22.x)
+## Getting Started
+
+### Requirements
+
+- Node.js >= 18 (recommended v22.x)
 - npm >= 9
-- (可选) Python >= 3.8 (用于高级数据分析)
+- (Optional) Python >= 3.8 (for advanced data analysis)
 
-### 快速开始
+### Quick Start
 
 ```bash
-# 1. 克隆仓库
-git clone https://gitee.com/guda/taskstack.git
+# 1. Clone repository
+git clone https://github.com/gezhigang000/taskstack.git
 cd taskstack
 
-# 2. 安装依赖
+# 2. Install dependencies
 npm install
 
-# 3. 启动开发模式 (两个终端)
-# 终端 1: 启动 Vite 开发服务器
-npm run dev:renderer
-
-# 终端 2: 编译并启动 Electron
-npm run build:main && NODE_ENV=development npx electron dist/main/main/index.js
+# 3. Start development mode
+npm run dev
 ```
 
-### 开发模式
+### Development Commands
+
 ```bash
-# 同时启动渲染进程和主进程
+# Start both renderer and main process
 npm run dev
 
-# 或分别启动
-npm run dev:renderer  # 启动 Vite 开发服务器 (http://localhost:5173)
-npm run dev:main      # 编译并启动 Electron
+# Or start separately
+npm run dev:renderer  # Start Vite dev server (http://localhost:5173)
+npm run dev:main      # Compile and start Electron
 ```
 
-### 构建
+### Build
+
 ```bash
-# 构建所有
+# Build all
 npm run build
 
-# 仅构建渲染进程
+# Build renderer only
 npm run build:renderer
 
-# 仅构建主进程
+# Build main process only
 npm run build:main
 ```
 
-### 打包
+### Package
+
 ```bash
-# 打包当前平台
+# Package for current platform
 npm run package
 
-# 打包 macOS
+# Package for macOS
 npm run package:mac
 
-# 打包 Windows
+# Package for Windows
 npm run package:win
 ```
 
-### Python 引擎设置 (可选)
+### Python Engine Setup (Optional)
 
-如果需要使用高级数据分析功能，需要设置 Python 环境：
+For advanced data analysis features:
 
 ```bash
-# 创建虚拟环境
+# Create virtual environment
 cd python
 python3 -m venv venv
 
-# 激活虚拟环境
+# Activate virtual environment
 # macOS/Linux:
 source venv/bin/activate
 # Windows:
 .\venv\Scripts\activate
 
-# 安装依赖
+# Install dependencies
 pip install -r requirements.txt
 ```
 
-在应用中启用 Python 引擎后，AI 可以执行 pandas 数据分析、生成图表等高级操作。
+---
 
-## AI Actions 系统
+## AI Actions System
 
-WorkspaceAgent 使用 Action 系统与 AI 交互。AI 可以返回以下 action 类型：
+WorkspaceAgent uses an Action system to interact with AI. AI can return the following action types:
 
-| Action | 描述 |
-|--------|------|
-| `create_spreadsheet` | 创建新表格（仅结构） |
-| `add_rows` | 向表格添加数据行 |
-| `update_cell` | 更新单元格 |
-| `delete_row` | 删除行 |
-| `add_column` | 添加列 |
-| `list_projects` | 列出所有项目 |
-| `list_project_documents` | 列出项目文档 |
-| `get_document_content` | 获取文档内容 |
-| `get_spreadsheet_data` | 获取表格数据 |
-| `create_document` | 创建文档 |
-| `run_analysis` | 运行 Python 分析 |
-| `message` | 返回消息给用户 |
+| Action | Description |
+|--------|-------------|
+| `create_spreadsheet` | Create new spreadsheet (structure only) |
+| `add_rows` | Add data rows to spreadsheet |
+| `update_cell` | Update cell |
+| `delete_row` | Delete row |
+| `add_column` | Add column |
+| `list_projects` | List all projects |
+| `list_project_documents` | List project documents |
+| `get_document_content` | Get document content |
+| `get_spreadsheet_data` | Get spreadsheet data |
+| `create_document` | Create document |
+| `run_analysis` | Run Python analysis |
+| `message` | Return message to user |
 
-## 配置
+---
 
-应用配置存储在系统用户数据目录：
+## Configuration
+
+Application configuration is stored in the system user data directory:
 - macOS: `~/Library/Application Support/taskstack/config.json`
 - Windows: `%APPDATA%/taskstack/config.json`
 - Linux: `~/.config/taskstack/config.json`
 
-### AI 配置示例
+### AI Configuration Example
+
 ```json
 {
   "ai": {
@@ -213,28 +229,30 @@ WorkspaceAgent 使用 Action 系统与 AI 交互。AI 可以返回以下 action 
 }
 ```
 
-## 文档
+---
 
-- **[更新日志](./CHANGELOG.md)** - 查看最新功能和 Bug 修复
-- **[电子表格技术文档](./docs/SPREADSHEET_TECHNICAL.md)** - 详细的技术实现说明
-- **[用户指南](./docs/USER_GUIDE.md)** - 功能使用指南
-- **[测试指南](./TESTING.md)** - 测试说明
-- **[开发指南](./CLAUDE.md)** - 开发者指南
+## Documentation
 
-## 最近更新 (2024-12-11)
+- **[Changelog](./CHANGELOG.md)** - Latest features and bug fixes
+- **[Spreadsheet Technical Docs](./docs/SPREADSHEET_TECHNICAL.md)** - Detailed technical implementation
+- **[User Guide](./docs/USER_GUIDE.md)** - Feature usage guide
+- **[Testing Guide](./TESTING.md)** - Testing instructions
+- **[Development Guide](./CLAUDE.md)** - Developer guide
 
-### 🎉 新功能
-- ✅ Excel/Word 文件自动创建文档功能
-- ✅ 文档列表自动刷新
-- ✅ HyperFormula 公式引擎集成 (450+ 函数)
+---
 
-### 🐛 Bug 修复
-- ✅ 修复公式计算结果为 0 的问题（数值类型转换）
-- ✅ 修复同一对话中多次创建表格失败的问题
-- ✅ 优化同名文档处理
+## License
 
-详见 [CHANGELOG.md](./CHANGELOG.md)
+This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
-## 许可证
+---
 
-MIT
+## Contributing
+
+Contributions are welcome! Please feel free to submit a Pull Request.
+
+1. Fork the repository
+2. Create your feature branch (`git checkout -b feature/AmazingFeature`)
+3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
+4. Push to the branch (`git push origin feature/AmazingFeature`)
+5. Open a Pull Request
